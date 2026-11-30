@@ -1,4 +1,4 @@
-import { ItemView, WorkspaceLeaf, TFile, TFolder, App, MarkdownView, Notice, ViewStateResult, Setting, PluginSettingTab, MarkdownRenderer, setIcon, Component, normalizePath, Platform, Editor } from "obsidian";
+import { ItemView, WorkspaceLeaf, TFile, TFolder, App, MarkdownView, Notice, ViewStateResult, Setting, PluginSettingTab, MarkdownRenderer, setIcon, Component, normalizePath, Platform, Editor, type EditorPosition } from "obsidian";
 import { Comment, CommentManager, sourceFingerprint, mapCommentChange } from "./commentManager";
 import { mapSyncRange, mapSyncRangeAfterWhitespaceDeletion, repairMindmapMarkdown, type SourceSpan } from '../vendor/personal-mindmap/src/fusion/markdown';
 import MindmapPluginBase from "../vendor/personal-mindmap/src/obsidian/main";
@@ -3532,37 +3532,37 @@ export default class SideNote extends MindmapPluginBase {
     }
 
     // --- 捕获上下文的辅助函数 ---
-    private getSelectionContext(editor: Editor): { before: string, after: string } {
-        const doc = editor.getValue();
-        const cursorFrom = editor.posToOffset(editor.getCursor("from"));
-        const cursorTo = editor.posToOffset(editor.getCursor("to"));
-        
-        // 获取前文锚点 (最多50字符)
-        const start = Math.max(0, cursorFrom - 50);
-        const contextBefore = doc.substring(start, cursorFrom);
-        
-        // 获取后文锚点 (最多50字符)
-        const end = Math.min(doc.length, cursorTo + 50);
-        const contextAfter = doc.substring(cursorTo, end);
+    private async addCommentToPreviousLine(editor: Editor, view: MarkdownView | import("obsidian").MarkdownFileInfo) {
+        const line = editor.getCursor().line - 1;
+        const raw = line >= 0 ? editor.getLine(line) : '';
+        const text = raw.trim();
+        if (!text) {
+            new Notice('上一行没有可批注的内容。');
+            return;
+        }
 
-        return { before: contextBefore, after: contextAfter };
+        const start = raw.length - raw.trimStart().length;
+        await this.handleAddComment(editor, view, 'highlight', undefined, false, {
+            from: { line, ch: start },
+            to: { line, ch: start + text.length },
+        });
     }
 
-    public async handleAddComment(editor: Editor, view: MarkdownView | import("obsidian").MarkdownFileInfo, markType: CommentMarkType, initialColor?: string, skipModal: boolean = false) {
+    public async handleAddComment(editor: Editor, view: MarkdownView | import("obsidian").MarkdownFileInfo, markType: CommentMarkType, initialColor?: string, skipModal: boolean = false, range?: { from: EditorPosition; to: EditorPosition }) {
         const resolvedColor = initialColor || this.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
-        const selection = editor.getSelection();
         const filePath = view.file?.path;
+        const cursorStart = range?.from ?? editor.getCursor("from");
+        const cursorEnd = range?.to ?? editor.getCursor("to");
+        const docText = editor.getValue();
+        const absoluteFrom = editor.posToOffset(cursorStart);
+        const absoluteTo = editor.posToOffset(cursorEnd);
+        const selection = range ? docText.slice(absoluteFrom, absoluteTo) : editor.getSelection();
         if (selection && selection.trim().length > 0 && filePath) {
-            const cursorStart = editor.getCursor("from");
-            const cursorEnd = editor.getCursor("to");
-            const docText = editor.getValue();
-            const absoluteFrom = editor.posToOffset(cursorStart);
-            const absoluteTo = editor.posToOffset(cursorEnd);
             const occurrenceIndex = this.getOccurrenceIndex(docText, selection, absoluteFrom);
             const headingPath = this.getHeadingPath(docText, cursorStart.line);
             
             // 获取上下文锚点
-            const { before, after } = this.getSelectionContext(editor);
+            const { before, after } = this.getSelectionContextFromOffsets(docText, absoluteFrom, absoluteTo);
 
             const existingComment = this.findCommentForRange(
                 filePath,
@@ -3810,6 +3810,10 @@ export default class SideNote extends MindmapPluginBase {
             editorCallback: async (editor, view) => this.handleAddComment(editor, view, 'highlight', undefined, false)
         });
         this.addCommand({
+            id: "add-comment-to-previous-line", name: "为上一行添加批注", icon: "message-square-plus",
+            editorCallback: (editor, view) => this.addCommentToPreviousLine(editor, view)
+        });
+        this.addCommand({
             id: "export-note-to-word", name: "导出当前笔记为 word (含批注)", icon: "file-down",
             checkCallback: (checking) => {
                 const file = this.app.workspace.getActiveFile();
@@ -3851,6 +3855,9 @@ export default class SideNote extends MindmapPluginBase {
                 menu.addItem((item) => {
                     item.setTitle("添加批注").setIcon("message-square-plus").onClick(() => this.handleAddComment(editor, view, 'highlight', undefined, false));
                 });
+            } else if (editor.getCursor().line > 0) {
+                menu.addItem(item => item.setTitle('为上一行添加批注').setIcon('message-square-plus')
+                    .onClick(() => this.addCommentToPreviousLine(editor, view)));
             }
             menu.addItem((item) => {
                 item.setTitle("导出为 word (含批注)").setIcon("file-down").onClick(() => void this.exportActiveNoteToWord(view.file ?? undefined));
