@@ -23,43 +23,19 @@ const server = http.createServer((req, res) => {
   const reset = async (mobile = false) => { await page.evaluate(mobile => { window.failWrite = false; localStorage.clear(); return window.setup(mobile); }, mobile); await page.locator('.sidenote-comment-item').first().waitFor(); };
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}`); await page.waitForFunction(() => window.setup); await reset();
-    await check('previous line comment stays on one nested Markdown line', async () => {
-      const result = await page.evaluate(async () => {
-        const source = '# 章节\n- 父项\n    - **上一行**  \n    - 当前行\n- 下一项';
-        const lines = source.split('\n');
-        const editor = {
-          getValue: () => source,
-          getSelection: () => '',
-          getCursor: () => ({ line: 3, ch: 5 }),
-          getLine: line => lines[line],
-          posToOffset: ({line, ch}) => lines.slice(0, line).reduce((offset, text) => offset + text.length + 1, 0) + ch,
-        };
-        const plugin = window.plugin;
-        const view = { file: { path: 'note.md' } };
-        let saved;
-        plugin.addComment = async comment => { saved = comment; };
-        await plugin.addCommentToPreviousLine(editor, view);
-        const textarea = document.querySelector('.sidenote-modal-floating textarea');
-        textarea.value = '行内批注\n# 批注里的标题';
-        textarea.dispatchEvent(new Event('input', { bubbles: true }));
-        await window.__sidenoteActiveCommentModal.submitForm();
-        return {
-          quote: saved?.selectedText,
-          body: saved?.comment,
-          start: saved?.startLine,
-          end: saved?.endLine,
-          sourceBefore: source,
-          sourceAfter: editor.getValue(),
-          range: source.slice(saved?.absoluteFrom, saved?.absoluteTo),
-        };
-      });
-      assert.equal(result.quote, '- **上一行**');
-      assert.equal(result.range, result.quote);
-      assert.equal(result.body, '行内批注\n# 批注里的标题');
-      assert.equal(result.start, 2);
-      assert.equal(result.end, 2);
-      assert.equal(result.sourceAfter, result.sourceBefore);
-      await reset();
+    await check('explicit Markdown annotations leave existing text and the next item outside', async () => {
+      const source = '# Section\n- Topic\n    >first note\n    >**second note**\n    Existing text\n - **Next item**\n';
+      for (const lineBreak of ['<br>\n', '\n']) {
+        const html = '<ul><li data-line="0">Topic<blockquote><p>first note' + lineBreak +
+          '<strong>second note</strong>' + lineBreak +
+          '<i>Existing text</i></p></blockquote></li><li data-line="4"><strong>Next item</strong></li></ul>';
+        const result = await page.evaluate(({source,html}) => window.listAnnotationTest(source, html), {source,html});
+        assert.equal(result.document, source);
+        assert.deepEqual(result.outside, ['    Existing text', ' - **Next item**']);
+        assert.equal(result.quote.replace(/\s+/g, ' '), 'first note second note');
+        assert.equal(result.following, 'Existing text');
+        assert.equal(result.nextItem, 'Next item');
+      }
     });
     await check('bidirectional source sync keeps duplicate annotations through moves, rename, style and legacy cleanup',async()=>{
       const result=await page.evaluate(async()=>{

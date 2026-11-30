@@ -90,6 +90,11 @@ export function indentWidthOf(text: string): number {
     return width;
 }
 
+function listContentIndent(match: RegExpExecArray): number {
+    const padding = indentWidthOf(match[3]);
+    return indentWidthOf(match[1]) + match[2].length + (padding > 0 && padding <= 4 ? padding : 1);
+}
+
 function startsBlock(line: string): boolean {
     return !line.trim() || HEADING.test(line) || LIST_ITEM.test(line) || QUOTE_LINE.test(line)
         || THEMATIC_BREAK.test(line) || FENCE_OPEN.test(line) || TABLE_LINE.test(line) || METADATA_LINE.test(line);
@@ -163,6 +168,25 @@ export class BlockIndex {
         return this.regions.find(region => line >= region.start && line <= region.end) ?? { start: line, end: line };
     }
 
+    *listAnnotations(): IterableIterator<{ owner: number; first: number; after: number }> {
+        for (let owner = 0; owner + 1 < this.lines.length; owner++) {
+            if (this.fenced[owner]) continue;
+            const item = LIST_ITEM.exec(this.lines[owner]);
+            const first = owner + 1;
+            if (!item || !QUOTE_LINE.test(this.lines[first]) ||
+                /^[ \t]*>[ \t]*\[![^\]]+\]/.test(this.lines[first])) continue;
+            const indent = indentWidthOf(this.lines[first]);
+            const contentIndent = listContentIndent(item);
+            if (indent < contentIndent || indent > contentIndent + 3) continue;
+
+            let after = first + 1;
+            while (after < this.lines.length && QUOTE_LINE.test(this.lines[after]) &&
+                indentWidthOf(this.lines[after]) >= contentIndent) after++;
+            yield { owner, first, after };
+            owner = after - 1;
+        }
+    }
+
     /** Nearest list item that owns an indented continuation line. */
     private ownerOf(line: number): DocBlock | null {
         if (indentWidthOf(this.lines[line]) === 0) return null;
@@ -172,7 +196,7 @@ export class BlockIndex {
             const item = LIST_ITEM.exec(this.lines[cursor]);
             if (!item) continue;
             if (indentWidthOf(item[1]) >= width) continue;
-            const block = this.listBlock(cursor, item[1]);
+            const block = this.listBlock(cursor, item);
             if (block.endLine >= line) return block;
         }
         return null;
@@ -190,7 +214,7 @@ export class BlockIndex {
         const heading = HEADING.exec(text);
         if (heading) return this.headingBlock(index, heading[1], heading[2].length);
         const item = LIST_ITEM.exec(text);
-        if (item) return this.listBlock(index, item[1]);
+        if (item) return this.listBlock(index, item);
         if (QUOTE_LINE.test(text)) return this.quoteBlock(index);
         if (TABLE_LINE.test(text) && TABLE_DIVIDER.test(this.lines[index + 1] ?? '')) return this.tableBlock(index);
         const owner = this.ownerOf(index);
@@ -215,8 +239,11 @@ export class BlockIndex {
         return this.trimBlankTail({ kind: 'heading', startLine: start, endLine: end, level, indent });
     }
 
-    private listBlock(start: number, indent: string): DocBlock {
+    private listBlock(start: number, item: RegExpExecArray): DocBlock {
+        const indent = item[1];
         const width = indentWidthOf(indent);
+        const contentIndent = listContentIndent(item);
+        const isNested = (text: string) => indentWidthOf(text) >= (LIST_ITEM.test(text) ? contentIndent : width + 1);
         let end = start;
         let line = start + 1;
         while (line < this.lines.length) {
@@ -227,26 +254,22 @@ export class BlockIndex {
                 let next = line;
                 while (next < this.lines.length && !this.lines[next].trim()) next++;
                 if (next >= this.lines.length || METADATA_LINE.test(this.lines[next])) break;
-                if (indentWidthOf(this.lines[next]) <= width) break;
+                if (!isNested(this.lines[next])) break;
                 end = next - 1;
                 line = next;
                 continue;
             }
-            if (indentWidthOf(text) > width) { end = line; line++; continue; }
+            if (isNested(text)) { end = line; line++; continue; }
             break;
         }
         return this.trimBlankTail({ kind: 'list', startLine: start, endLine: end, level: width, indent });
     }
 
     private quoteBlock(start: number): DocBlock {
+        while (start > 0 && !this.fenced[start - 1] && QUOTE_LINE.test(this.lines[start - 1])) start--;
         let end = start;
-        for (let line = start + 1; line < this.lines.length; line++) {
-            const text = this.lines[line];
-            if (METADATA_LINE.test(text) || !text.trim()) break;
-            if (!QUOTE_LINE.test(text) && !this.fenced[line] && indentWidthOf(text) === 0) break;
-            end = line;
-        }
-        return this.trimBlankTail({ kind: 'quote', startLine: start, endLine: end, level: 0, indent: leadingWhitespace(this.lines[start]) });
+        while (end + 1 < this.lines.length && !this.fenced[end + 1] && QUOTE_LINE.test(this.lines[end + 1])) end++;
+        return { kind: 'quote', startLine: start, endLine: end, level: 0, indent: leadingWhitespace(this.lines[start]) };
     }
 
     private tableBlock(start: number): DocBlock {

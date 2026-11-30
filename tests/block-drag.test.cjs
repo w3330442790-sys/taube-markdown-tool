@@ -40,6 +40,21 @@ test('list item block owns nested children and continuation lines', () => {
   assert.deepEqual([second.startLine, second.endLine], [3, 3]);
 });
 
+test('a list annotation ends at the last line explicitly marked with >', () => {
+  const source = '- Topic\n    >first note\n    >second note\n - **Next item**\n';
+  const quote = blockAtLine(source, 1);
+  assert.deepEqual([quote.kind, quote.startLine, quote.endLine], ['quote', 1, 2]);
+  assert.deepEqual(blockAtLine(source, 2), quote);
+  assert.equal(blockAtLine(source, 0).endLine, 2);
+  assert.deepEqual([blockAtLine(source, 3).kind, blockAtLine(source, 3).startLine], ['list', 3]);
+});
+
+test('indented text after an annotation is outside its quote block', () => {
+  const source = '- Topic\n    >note\n    Existing text\n    - Child\n';
+  assert.equal(blockAtLine(source, 1).endLine, 1);
+  assert.equal(blockAtLine(source, 0).endLine, 3);
+});
+
 test('fenced code and tables stay inside one block', () => {
   const source = '# T\n\n```js\n# not a heading\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n';
   const fence = blockAtLine(source, 2);

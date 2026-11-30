@@ -1945,3 +1945,12 @@ body.mt-drag-cursor * { cursor: grabbing !important; }
     .mt-drag-handle { opacity: 0.6; min-height: 24px; font-size: 14px; }
     .mt-md-toolbar-btn { min-width: 34px; height: 34px; }
 }
+
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-quote.taube-after-list-annotation {
+    background-color: transparent;
+    font-style: normal;
+}
+
+.markdown-source-view.mod-cm6.is-live-preview .HyperMD-quote.taube-after-list-annotation::before {
+    content: none;
+}
