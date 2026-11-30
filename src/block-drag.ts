@@ -122,6 +122,7 @@ export function applyEdits(source: string, edits: readonly TextEdit[]): string {
 export class BlockIndex {
     readonly lines: string[];
     private readonly fenced: boolean[];
+    private readonly blocks = new Map<number, DocBlock>();
     private readonly regions: Array<{ start: number; end: number }> = [];
 
     constructor(readonly source: string) {
@@ -168,7 +169,8 @@ export class BlockIndex {
         return this.regions.find(region => line >= region.start && line <= region.end) ?? { start: line, end: line };
     }
 
-    private listAnnotationAt(owner: number, item: RegExpExecArray): { owner: number; first: number; after: number } | null {
+    listAnnotationAt(owner: number, item = LIST_ITEM.exec(this.lines[owner] ?? '')): { owner: number; first: number; after: number } | null {
+        if (!item) return null;
         let first = owner + 1;
         while (first < this.lines.length && !this.lines[first].trim()) first++;
         const text = this.lines[first] ?? '';
@@ -206,7 +208,7 @@ export class BlockIndex {
             const item = LIST_ITEM.exec(this.lines[cursor]);
             if (!item) continue;
             if (indentWidthOf(item[1]) >= width) continue;
-            const block = this.listBlock(cursor, item);
+            const block = this.at(cursor);
             if (block.endLine >= line) return block;
         }
         return null;
@@ -214,6 +216,15 @@ export class BlockIndex {
 
     at(line: number): DocBlock {
         const index = Math.max(0, Math.min(line, this.lines.length - 1));
+        let block = this.blocks.get(index);
+        if (!block) {
+            block = this.computeBlock(index);
+            this.blocks.set(index, block);
+        }
+        return block;
+    }
+
+    private computeBlock(index: number): DocBlock {
         const text = this.lines[index];
         const blank: DocBlock = { kind: 'other', startLine: index, endLine: index, level: 0, indent: '' };
         if (!text.trim() || METADATA_LINE.test(text)) return blank;
@@ -478,8 +489,7 @@ function diffEdit(before: string, after: string): TextEdit {
  * Plans moving `moving` before/after/inside `target`.
  * Returns null for no-ops (dropping a block onto itself or its own children).
  */
-export function planBlockMove(source: string, moving: DocBlock, target: DocBlock, mode: DropMode): MovePlan | null {
-    const index = new BlockIndex(source);
+export function planBlockMove(source: string, moving: DocBlock, target: DocBlock, mode: DropMode, index = new BlockIndex(source)): MovePlan | null {
     const lines = index.lines;
     if (moving.startLine < 0 || moving.endLine >= lines.length || target.startLine < 0 || target.endLine >= lines.length) return null;
     if (moving.endLine < moving.startLine || target.endLine < target.startLine) return null;

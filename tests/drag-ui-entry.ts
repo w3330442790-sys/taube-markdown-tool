@@ -13,7 +13,7 @@ declare global {
         coords(line: number, ratio: number): { x: number; y: number } | null;
         drag(startLine: number, targetLine: number, ratio: number): boolean;
         handleCount(): number;
-        focusLine(line: number): void;
+        focusLine(line: number, atEnd?: boolean): void;
     }
 }
 
@@ -37,9 +37,10 @@ window.setup = (doc: string) => {
     });
 };
 
-window.focusLine = (line) => {
+window.focusLine = (line, atEnd = false) => {
     if (!view) return;
-    view.dispatch({ selection: { anchor: view.state.doc.line(line).from + 3 } });
+    const target = view.state.doc.line(line);
+    view.dispatch({ selection: { anchor: atEnd ? target.to : target.from + 3 } });
     view.focus();
 };
 

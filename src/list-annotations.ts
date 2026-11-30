@@ -40,6 +40,33 @@ const annotationState = StateField.define<DecorationSet>({
 export const listAnnotationExtension = [
     annotationState,
     Prec.highest(keymap.of([{
+        key: 'Enter',
+        run(view) {
+            const { doc, selection } = view.state;
+            if (view.composing || selection.ranges.length !== 1 || !selection.main.empty) return false;
+            const line = doc.lineAt(selection.main.head);
+            const prefix = /^[ \t]*(?:>[ \t]?)+/.exec(line.text)?.[0];
+            if (!prefix || selection.main.head < line.from + prefix.length) return false;
+            const index = new BlockIndex(doc.toString());
+            const lineNumber = line.number - 1;
+            let first = lineNumber;
+            while (first > 0 && /^[ \t]*>/.test(index.lines[first - 1])) first--;
+            let ownerLine = first - 1;
+            while (ownerLine >= 0 && !index.lines[ownerLine].trim()) ownerLine--;
+            const annotation = index.listAnnotationAt(ownerLine);
+            if (!annotation || lineNumber >= annotation.after) return false;
+
+            const insert = '\n' + prefix;
+            const at = selection.main.head;
+            view.dispatch({
+                changes: { from: at, insert },
+                selection: { anchor: at + insert.length },
+                userEvent: 'input.type',
+                scrollIntoView: true,
+            });
+            return true;
+        },
+    }, {
         key: 'Tab',
         run(view) {
             const { doc, selection } = view.state;
