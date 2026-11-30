@@ -61,6 +61,18 @@ const server = http.createServer((req, res) => {
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForFunction(() => window.setup);
 
+    await check('Tab after a quote nests the list branch and supports undo', async () => {
+      const before = '- Heat\n\t- First diagnosis\n\t- Second diagnosis\n\t\t- Target text\n\n> Mnemonic text\n\n- Next diagnosis\n\t- Existing child\n- Following diagnosis\n';
+      const after = before.replace('> Mnemonic', '\t\t  > Mnemonic')
+        .replace('- Next diagnosis\n\t- Existing child', '\t- Next diagnosis\n\t\t- Existing child');
+      await setup(before);
+      await page.evaluate(() => window.focusLine(8));
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => window.doc()), after);
+      await page.keyboard.press('Control+z');
+      assert.equal(await page.evaluate(() => window.doc()), before);
+    });
+
     await check('handles appear only for real block starts and not for the metadata comment', async () => {
       await setup('# A\n\nalpha\n\n# B\n\nbeta\n<!-- markdown-tool:v1 abc -->\n');
       assert.equal(await page.evaluate(() => window.handleCount()), 4);

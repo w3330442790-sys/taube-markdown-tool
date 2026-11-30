@@ -10,7 +10,7 @@ const code = esbuild.buildSync({
 const mod = { exports: {} };
 new Function('module', 'exports', 'require', code)(mod, mod.exports, require);
 
-const { BlockIndex, applyEdits, blockAtLine, mapPlanRange, planBlockMove } = mod.exports;
+const { BlockIndex, applyEdits, blockAtLine, mapPlanRange, planBlockMove, planListIndentAfterAnnotation } = mod.exports;
 
 function lines(text) { return text.split('\n'); }
 function span(text, needle, occurrence = 0) {
@@ -177,6 +177,26 @@ test('blank lines around a dropped block are not duplicated', () => {
   const plan = planBlockMove(source, blockAtLine(source, 4), blockAtLine(source, 0), 'before');
   assert.ok(plan);
   assert.equal(plan.text, '# B\n\nb\n\n# A\n\na\n');
+});
+
+test('Tab after a fenced annotation reconnects both the annotation and the following list', () => {
+  for (const fence of [
+    ['~~~', 'Mnemonic text', '', '~~~'],
+    ['> ~~~', '> Mnemonic text', '>', '> ~~~'],
+  ]) {
+    const source = ['- Heat', '\t- First diagnosis', '\t- Second diagnosis', '\t\t- Target text',
+      '', ...fence, '', '- Next diagnosis', '\t- Existing child', '- Following diagnosis', ''].join('\n');
+    const index = new BlockIndex(source);
+    const edits = planListIndentAfterAnnotation(index, 10);
+    assert.ok(edits);
+    const actual = applyEdits(source, edits);
+    const expected = ['- Heat', '\t- First diagnosis', '\t- Second diagnosis', '\t\t- Target text',
+      '', ...fence.map(line => line ? '\t\t  ' + line : ''), '', '\t- Next diagnosis',
+      '\t\t- Existing child', '- Following diagnosis', ''].join('\n');
+    assert.equal(actual, expected);
+    assert.equal(planListIndentAfterAnnotation(index, 11), null);
+    assert.equal(planListIndentAfterAnnotation(index, 12), null);
+  }
 });
 
 test('block index neighbours expose sibling and parent for keyboard commands', () => {

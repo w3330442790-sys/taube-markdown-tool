@@ -1,6 +1,7 @@
-import { RangeSetBuilder, StateField, type Text } from '@codemirror/state';
-import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
-import { BlockIndex, indentWidthOf } from './block-drag';
+import { Prec, RangeSetBuilder, StateField, type Text } from '@codemirror/state';
+import { isolateHistory } from '@codemirror/commands';
+import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view';
+import { BlockIndex, indentWidthOf, planListIndentAfterAnnotation } from './block-drag';
 
 const outsideAnnotation = Decoration.line({ class: 'taube-after-list-annotation' });
 
@@ -30,11 +31,35 @@ function annotationDecorations(doc: Text): DecorationSet {
     return ranges.finish();
 }
 
-export const listAnnotationExtension = StateField.define<DecorationSet>({
+const annotationState = StateField.define<DecorationSet>({
     create: state => annotationDecorations(state.doc),
     update: (value, transaction) => transaction.docChanged ? annotationDecorations(transaction.newDoc) : value,
     provide: field => EditorView.decorations.from(field),
 });
+
+export const listAnnotationExtension = [
+    annotationState,
+    Prec.highest(keymap.of([{
+        key: 'Tab',
+        run(view) {
+            const { doc, selection } = view.state;
+            if (view.composing || selection.ranges.length !== 1 || !selection.main.empty) return false;
+            const line = doc.lineAt(selection.main.head);
+            if (!/^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/.test(line.text)) return false;
+            const index = new BlockIndex(doc.toString());
+            const edits = planListIndentAfterAnnotation(index, line.number - 1);
+            if (!edits?.length) return false;
+            const changes = view.state.changes(edits);
+            view.dispatch({
+                changes,
+                selection: { anchor: changes.mapPos(selection.main.head, 1) },
+                annotations: isolateHistory.of('full'),
+                userEvent: 'input.indent',
+            });
+            return true;
+        },
+    }])),
+];
 
 function splitParagraphAfterMarkedLines(paragraph: HTMLElement, markedLines: number): DocumentFragment | null {
     const doc = paragraph.ownerDocument;

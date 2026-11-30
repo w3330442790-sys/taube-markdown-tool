@@ -1,4 +1,6 @@
-import { EditorView } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
+import { history, historyKeymap } from '@codemirror/commands';
+import { listAnnotationExtension } from '../src/list-annotations';
 import { blockDragExtension } from '../src/drag-handles';
 import type { MovePlan } from '../src/block-drag';
 
@@ -11,6 +13,7 @@ declare global {
         coords(line: number, ratio: number): { x: number; y: number } | null;
         drag(startLine: number, targetLine: number, ratio: number): boolean;
         handleCount(): number;
+        focusLine(line: number): void;
     }
 }
 
@@ -26,12 +29,18 @@ window.setup = (doc: string) => {
     view = new EditorView({
         doc,
         parent: host,
-        extensions: [blockDragExtension({
+        extensions: [listAnnotationExtension, history(), keymap.of(historyKeymap), blockDragExtension({
             isEnabled: () => true,
             onMove: plan => { window.moves.push(plan); },
             onMessage: message => { window.lastMessage = message; },
         })],
     });
+};
+
+window.focusLine = (line) => {
+    if (!view) return;
+    view.dispatch({ selection: { anchor: view.state.doc.line(line).from + 3 } });
+    view.focus();
 };
 
 window.doc = () => view?.state.doc.toString() ?? '';

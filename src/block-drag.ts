@@ -169,14 +169,16 @@ export class BlockIndex {
     }
 
     private listAnnotationAt(owner: number, item: RegExpExecArray): { owner: number; first: number; after: number } | null {
-        const first = owner + 1;
+        let first = owner + 1;
+        while (first < this.lines.length && !this.lines[first].trim()) first++;
         const text = this.lines[first] ?? '';
         if (this.fenced[owner] || !QUOTE_LINE.test(text) || /^[ \t]*>[ \t]*\[![^\]]+\]/.test(text)) return null;
 
         const indent = indentWidthOf(text);
         const ownerIndent = indentWidthOf(item[1]);
         const contentIndent = listContentIndent(item);
-        if (indent !== ownerIndent && (indent < contentIndent || indent > contentIndent + 3)) return null;
+        if (indent > contentIndent + 3 || indent < ownerIndent ||
+            (indent < contentIndent && (indent !== ownerIndent || first > owner + 1))) return null;
 
         let after = first + 1;
         while (after < this.lines.length && QUOTE_LINE.test(this.lines[after]) &&
@@ -356,6 +358,75 @@ export class BlockIndex {
 
 export function blockAtLine(source: string, line: number): DocBlock {
     return new BlockIndex(source).at(line);
+}
+
+/** Indent a list branch across a quote or fence that interrupts its parent list. */
+export function planListIndentAfterAnnotation(index: BlockIndex, line: number): TextEdit[] | null {
+    const { lines } = index;
+    if (!LIST_ITEM.test(lines[line] ?? '')) return null;
+    const moving = index.at(line);
+    if (moving.kind !== 'list') return null;
+
+    const note = index.blockBefore(moving);
+    if (!note || (note.kind !== 'quote' && note.kind !== 'code')) return null;
+    if (note.kind === 'quote' && /^[ \t]*>[ \t]*\[![^\]]+\]/.test(lines[note.startLine])) return null;
+    if (lines.slice(note.endLine + 1, line).some(text => text.trim())) return null;
+    if (note.kind === 'code') {
+        const fence = FENCE_OPEN.exec(lines[note.startLine])?.[1];
+        const close = lines[note.endLine].trim();
+        if (!fence || note.startLine === note.endLine || !close.startsWith(fence) ||
+            Array.from(close).some(char => char !== fence[0])) return null;
+    }
+
+    const owner = index.blockBefore(note);
+    const ownerMarker = owner?.kind === 'list' && LIST_ITEM.exec(lines[owner.startLine]);
+    if (!owner || !ownerMarker || lines.slice(owner.startLine + 1, note.startLine).some(text => text.trim())) return null;
+
+    // The last list item at the current level can span several descendant items before the note.
+    const { sibling, parent } = index.neighbours(moving);
+    const container = sibling ?? parent;
+    const containerMarker = container?.kind === 'list' && LIST_ITEM.exec(lines[container.startLine]);
+    if (!container || !containerMarker || container.endLine < owner.startLine) return null;
+    const minimum = listContentIndent(containerMarker);
+    if (moving.level >= minimum) return null;
+
+    let childIndent = container.indent + ' '.repeat(minimum - container.level);
+    let foundChild = false;
+    for (let i = container.startLine + 1; i <= owner.startLine; i++) {
+        if (index.isFenced(i)) continue;
+        const marker = LIST_ITEM.exec(lines[i]);
+        if (!marker) continue;
+        const width = indentWidthOf(marker[1]);
+        if (width >= minimum && (!foundChild || width < indentWidthOf(childIndent))) {
+            childIndent = marker[1];
+            foundChild = true;
+        }
+    }
+
+    const starts = lineStarts(index.source);
+    const edits: TextEdit[] = [];
+    const prefixLines = (first: number, last: number, prefix: string) => {
+        for (let i = first; i <= last; i++) {
+            if (lines[i].trim()) edits.push({ from: starts[i], to: starts[i], insert: prefix });
+        }
+    };
+
+    const noteIndent = indentWidthOf(note.indent);
+    const ownerContentIndent = listContentIndent(ownerMarker);
+    if (noteIndent < ownerContentIndent) {
+        const ownerIndent = owner.indent + ' '.repeat(ownerContentIndent - owner.level);
+        const prefix = ownerIndent.startsWith(note.indent)
+            ? ownerIndent.slice(note.indent.length)
+            : ' '.repeat(ownerContentIndent - noteIndent);
+        prefixLines(note.startLine, note.endLine, prefix);
+    }
+
+    if (childIndent.startsWith(moving.indent)) {
+        prefixLines(line, moving.endLine, childIndent.slice(moving.indent.length));
+    } else {
+        prefixLines(line, moving.endLine, ' '.repeat(indentWidthOf(childIndent) - moving.level));
+    }
+    return edits;
 }
 
 function shiftHeadings(lines: string[], levels: number[], delta: number): string[] {
