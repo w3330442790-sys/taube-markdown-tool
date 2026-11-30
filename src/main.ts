@@ -1079,10 +1079,8 @@ class CommentModal {
         colorPicker.type = 'color';
         colorPicker.className = 'sidenote-toolbar-color-picker';
         colorPicker.value = this.colorInput;
-        const selectTextColor = (value: string) => {
+        const updateColor = (value: string) => {
             this.colorInput = value;
-            this.markType = 'text-color';
-            updateMarkButtons();
             this.persistDraft();
         };
 
@@ -1098,7 +1096,7 @@ class CommentModal {
             circle.onclick = () => {
                 colorPicker.value = color.value;
                 updateActiveCircle(circle);
-                selectTextColor(color.value);
+                updateColor(color.value);
             };
             colorsWrapper.appendChild(circle);
         });
@@ -1116,7 +1114,7 @@ class CommentModal {
             const matched = Array.from(colorsWrapper.querySelectorAll('.sidenote-color-circle:not(.custom-color)'))
                 .find(c => (c as HTMLElement).style.getPropertyValue('--circle-color').toLowerCase() === colorPicker.value.toLowerCase());
             updateActiveCircle(matched ? matched as HTMLElement : customColorWrapper);
-            selectTextColor(colorPicker.value);
+            updateColor(colorPicker.value);
         };
         colorPicker.setAttribute('aria-label', '选择自定义颜色');
         colorPicker.oninput = updateCustomColor;
@@ -4557,7 +4555,7 @@ export default class SideNote extends MindmapPluginBase {
                     circle.onclick = async () => {
                         colorPicker.value = color.value;
                         updateActiveCircle(circle);
-                        await plugin.handleAddCommentFromEditorView(this.view, 'text-color', color.value, true);
+                        await plugin.handleAddCommentFromEditorView(this.view, 'highlight', color.value, true);
                     };
                     this.toolbar?.appendChild(circle);
                 });
@@ -4586,7 +4584,7 @@ export default class SideNote extends MindmapPluginBase {
                 colorPicker.oninput = updateCustomColor;
                 colorPicker.onchange = async () => {
                     updateCustomColor();
-                    await plugin.handleAddCommentFromEditorView(this.view, 'text-color', colorPicker.value, true);
+                    await plugin.handleAddCommentFromEditorView(this.view, 'highlight', colorPicker.value, true);
                 };
                 customColorWrapper.onkeydown = (event: KeyboardEvent) => {
                     if (event.key !== 'Enter' && event.key !== ' ') return;

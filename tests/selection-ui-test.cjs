@@ -33,14 +33,14 @@ const server = http.createServer((req,res) => { res.setHeader('Content-Type','te
     const preset = toolbar.locator('.sidenote-color-circle:not(.custom-color)').first();
     const presetColor = await preset.evaluate(el => el.style.getPropertyValue('--circle-color').toLowerCase());
     await preset.click();
-    await page.waitForFunction(color => window.selectionPlugin.comments[0].markType === 'text-color' && window.selectionPlugin.comments[0].color.toLowerCase() === color, presetColor);
+    await page.waitForFunction(color => window.selectionPlugin.comments[0].markType === 'highlight' && window.selectionPlugin.comments[0].color.toLowerCase() === color, presetColor);
     await page.evaluate(() => window.openSelectionTools());
     await toolbar.locator('input[type=color]').evaluate(input => {
       input.value = '#27558a';
       input.dispatchEvent(new Event('input', {bubbles:true}));
       input.dispatchEvent(new Event('change', {bubbles:true}));
     });
-    await page.waitForFunction(() => window.selectionPlugin.comments[0].markType === 'text-color' && window.selectionPlugin.comments[0].color === '#27558a');
+    await page.waitForFunction(() => window.selectionPlugin.comments[0].markType === 'highlight' && window.selectionPlugin.comments[0].color === '#27558a');
     await page.evaluate(() => window.openSelectionTools());
     await toolbar.getByRole('button',{name:'文字标红',exact:true}).click();
     await page.evaluate(() => window.selectionSetup(false));
@@ -54,6 +54,6 @@ const server = http.createServer((req,res) => { res.setHeader('Content-Type','te
     const box = await toolbar.boundingBox(); assert.ok(box.width <= 359, JSON.stringify(box));
     assert.ok(box.x >= 0 && box.x + box.width <= 375, JSON.stringify(box));
     await page.evaluate(() => window.selectionCM.destroy()); assert.equal(await toolbar.count(),0);
-    console.log('PASS selection toolbar foreground red, clear preserving annotation, explicit entry, Escape, narrow viewport and cleanup');
+    console.log('PASS selection toolbar preset and custom highlights, foreground red, clear preserving annotation, explicit entry, Escape, narrow viewport and cleanup');
   } finally { await browser.close(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode=1; server.close(); });

@@ -23,6 +23,26 @@ const server = http.createServer((req, res) => {
   const reset = async (mobile = false) => { await page.evaluate(mobile => { window.failWrite = false; localStorage.clear(); return window.setup(mobile); }, mobile); await page.locator('.sidenote-comment-item').first().waitFor(); };
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}`); await page.waitForFunction(() => window.setup); await reset();
+    await check('preset and custom colors preserve the style chosen in the comment editor', async () => {
+      await page.evaluate(() => window.openEdit());
+      const modal = page.locator('.sidenote-modal-floating');
+      const underline = modal.locator('[data-mark-type="underline"]');
+      const textColor = modal.locator('[data-mark-type="text-color"]');
+      await modal.locator('button.sidenote-color-circle').first().click();
+      assert.equal(await underline.getAttribute('aria-pressed'), 'true');
+
+      await textColor.click();
+      await modal.getByLabel('选择自定义颜色', { exact: true }).fill('#2468ac');
+      assert.equal(await textColor.getAttribute('aria-pressed'), 'true');
+      assert.equal(await underline.getAttribute('aria-pressed'), 'false');
+      await modal.getByRole('button', { name: '保存', exact: true }).click();
+      await modal.waitFor({ state: 'detached' });
+      const saved = await page.evaluate(() => window.plugin.comments.find(comment => comment.timestamp === 1));
+      assert.equal(saved.markType, 'text-color');
+      assert.equal(saved.color, '#2468ac');
+      assert.equal(saved.comment, '批注1');
+      await reset();
+    });
     await check('explicit Markdown annotations leave existing text and the next item outside', async () => {
       const source = '# Section\n- Topic\n    >first note\n    >**second note**\n    Existing text\n - **Next item**\n';
       for (const lineBreak of ['<br>\n', '\n']) {
