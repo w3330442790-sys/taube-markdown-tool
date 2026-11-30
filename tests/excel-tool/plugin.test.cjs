@@ -12,6 +12,32 @@ function fixture(){
  return {p,notices};
 }
 const plain=x=>JSON.parse(JSON.stringify(x));
+test('ordinary Markdown in the note body is not treated as a clipboard table',()=>{
+ const {p}=fixture();
+ const clipboard=(types)=>({getData:type=>types[type] || ''});
+ for(const text of [
+  '- Parent\n\t- Child\n\t\t> Annotation\n- Next item',
+  '\t- Child one\n\t- Child two',
+  '\tindented code\n\tmore code',
+  '# Heading\tWords\n- Item\tMore',
+  'One\tTwo\nprose continuation',
+  'A word\tand another word',
+ ]){
+  a.equal(p.clipboardTable(clipboard({'text/plain':text}),{newTable:true}),null,text);
+ }
+ a.equal(p.clipboardTable(clipboard({'text/markdown':'Plain Markdown','text/plain':'A\tB\nC\tD'}),{newTable:true}),null);
+});
+test('clipboard tables and explicit table-cell paste still accept their supported formats',()=>{
+ const {p}=fixture();
+ const clipboard=(types)=>({getData:type=>types[type] || ''});
+ const rows=(types,options)=>plain(p.clipboardTable(clipboard(types),options)?.rows ?? null);
+ a.deepEqual(rows({'text/plain':'A\tB\nC\tD'},{newTable:true}),[['A','B'],['C','D']]);
+ a.deepEqual(rows({'text/plain':'A\tB\n"C\nC"\tD'},{newTable:true}),[['A','B'],['C<br>C','D']]);
+ a.deepEqual(rows({'text/tab-separated-values':'\tA'},{newTable:true}),[['','A']]);
+ a.deepEqual(rows({'text/markdown':'| A | B |\n| --- | --- |\n| C | D |'},{newTable:true}),[['A','B'],['C','D']]);
+ a.deepEqual(rows({'text/plain':'A\tB'},{allowSingle:true}),[['A','B']]);
+ a.deepEqual(rows({'text/plain':'single value'},{allowSingle:true}),[['single value']]);
+});
 test('table mapping reuses the same long document and refreshes after a source edit',()=>{
  const {p}=fixture();let reads=0;
  const lines=Array.from({length:20661},()=> '复习内容');

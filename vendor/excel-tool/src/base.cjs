@@ -2004,7 +2004,7 @@ module.exports = class TableColumnResize extends Plugin {
     e.preventDefault();e.stopImmediatePropagation();return true;
   }
 
-  clipboardTable(data,allowSingle=false) {
+  clipboardTable(data,{allowSingle=false,newTable=false}={}) {
     const valid=payload=>{
       const rows=payload?.rows;
       if(!Array.isArray(rows)||!rows.length||rows.length>1000)return null;
@@ -2018,10 +2018,26 @@ module.exports = class TableColumnResize extends Plugin {
     for(const type of ['application/x-table-tune','obsidian/table']){
       const raw=data.getData(type);if(raw)try{const parsed=valid(JSON.parse(raw));if(parsed)return parsed;}catch(error){}
     }
+    const readMarkdown=markdown=>{
+      if(!markdown)return null;
+      const lines=markdown.trim().split(/\r?\n/);
+      if(lines.length<2||!this.isTableRowLine(lines[0])||!this.isSepLine(lines[1])||!lines.slice(2).every(line=>this.isTableRowLine(line)))return null;
+      return valid({rows:[this.splitRow(lines[0]),...lines.slice(2).map(line=>this.splitRow(line))]});
+    };
+    const markdown=data.getData('text/markdown');
+    const explicitMarkdownTable=newTable&&markdown ? readMarkdown(markdown) : null;
+    if(newTable&&markdown&&!explicitMarkdownTable)return null;
+
     const html=data.getData('text/html');
     if(html){
       const doc=new DOMParser().parseFromString(html,'text/html'),table=doc.querySelector('table');
       if(table){
+        if(newTable){
+          // Let the normal paste handler retain prose and other content in a mixed fragment.
+          table.remove();
+          doc.body.querySelectorAll('script,style,template').forEach(node=>node.remove());
+          if(doc.body.textContent.trim()||doc.body.querySelector('table,img,hr,video,audio,iframe,svg'))return null;
+        }
         const rows=[],merges=[],columnWidths=[],rowHeights=[];let invalid=false;
         table.querySelectorAll('colgroup > col').forEach(col=>{
           if(col.closest('table')!==table)return;
@@ -2050,14 +2066,13 @@ module.exports = class TableColumnResize extends Plugin {
         if(!invalid)return valid({rows,merges,columnWidths,rowHeights});return null;
       }
     }
-    const text=data.getData('text/plain');
-    const markdown=data.getData('text/markdown') || text;
-    if(markdown){
-      const lines=markdown.trim().split(/\r?\n/);
-      if(lines.length>=2&&this.isTableRowLine(lines[0])&&this.isSepLine(lines[1])&&lines.slice(2).every(line=>this.isTableRowLine(line)))
-        return valid({rows:[this.splitRow(lines[0]),...lines.slice(2).map(line=>this.splitRow(line))]});
-    }
-    if(!text || (!allowSingle&&!text.includes('\t')))return null;
+    const explicitTsv=data.getData('text/tab-separated-values');
+    const text=explicitTsv || data.getData('text/plain');
+    const markdownTable=explicitMarkdownTable || readMarkdown(markdown || text);
+    if(markdownTable)return markdownTable;
+    if(!text || (!allowSingle&&!explicitTsv&&!text.includes('\t')))return null;
+    // In prose, tabs may be Markdown indentation and are not sufficient evidence for TSV.
+    if(newTable&&!explicitTsv&&/^[ \t]*(?:#{1,6}[ \t]|>|`{3,}|~{3,}|(?:[-+*]|\d{1,9}[.)])[ \t])/m.test(text))return null;
     // Quoted TSV preserves spreadsheet cells containing line breaks/tabs.
     const rows=[[]];let value='',quoted=false;
     for(let i=0;i<text.length;i++){
@@ -2069,6 +2084,10 @@ module.exports = class TableColumnResize extends Plugin {
     }
     if(quoted)return null;
     rows.at(-1).push(value);if(rows.length>1&&rows.at(-1).length===1&&rows.at(-1)[0]==='')rows.pop();
+    if(newTable&&!explicitTsv){
+      const width=rows[0].length;
+      if(rows.length<2||width<2||rows.some(row=>row.length!==width)||rows.every(row=>row[0]===''))return null;
+    }
     return valid({rows});
   }
 
@@ -2082,7 +2101,7 @@ module.exports = class TableColumnResize extends Plugin {
     if(root&&targetRoot&&!root.contains(e.target))return false;
     const path=table.dataset.tcrPath || this.currentPath(),editor=this.activeEditor();
     if(!editor || path!==this.currentPath())return false;
-    const payload=this.clipboardTable(e.clipboardData,!!sel);if(!payload)return false;
+    const payload=this.clipboardTable(e.clipboardData,{allowSingle:!!sel});if(!payload)return false;
     // Once identified as a matrix, never fall through to native single-cell
     // text paste if source verification or merge checks fail.
     e.preventDefault();e.stopImmediatePropagation();
@@ -2123,7 +2142,7 @@ module.exports = class TableColumnResize extends Plugin {
   pasteNewClipboardTable(e) {
     const editor=this.activeEditor(),root=e.target?.closest?.('.cm-content');
     if(!editor?.getCursor || !root || !editor.cm?.dom?.contains(e.target))return false;
-    const payload=this.clipboardTable(e.clipboardData);if(!payload)return false;
+    const payload=this.clipboardTable(e.clipboardData,{newTable:true});if(!payload)return false;
     const from=editor.getCursor('from'),to=editor.getCursor('to'),path=this.currentPath();
     // Never replace an ordinary text selection spanning existing tables.
     const doc=editor.getDoc(),line=i=>doc.getLine(i);

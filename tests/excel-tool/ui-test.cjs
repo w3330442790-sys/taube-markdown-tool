@@ -142,6 +142,26 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
    });
    a.deepEqual(touch,[true,'甲\n\n乙']);
   });
+  await check('the note editor preserves pasted Markdown and imports real tables',async()=>{
+   const paste=types=>mousePage.evaluate(types=>{
+    const cm=editor.cm;
+    p.clearMergeSelection();
+    cm.dispatch({changes:{from:0,to:cm.state.doc.length,insert:''},selection:{anchor:0}});
+    cm.focus();
+    const data=new DataTransfer();
+    for(const [type,value] of Object.entries(types))data.setData(type,value);
+    cm.contentDOM.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+    return p.stripTableIdentity(editor.getValue());
+   },types);
+   const markdown='# Heading\n- Parent\n\t- Child\n\t\t> Annotation\n- Next';
+   a.equal(await paste({'text/plain':markdown}),markdown);
+   const mixed='Intro\n\n| A | B |\n| --- | --- |\n| C | D |\n\nAfter';
+   const tableHtml='<table><tr><th>A</th><th>B</th></tr><tr><td>C</td><td>D</td></tr></table>';
+   a.equal(await paste({'text/plain':mixed,'text/html':'<p>Intro</p>'+tableHtml+'<p>After</p>'}),mixed);
+   for(const types of [{'text/plain':'A\tB\nC\tD'},{'text/html':tableHtml},{'text/markdown':'| A | B |\n| --- | --- |\n| C | D |'}]){
+    a.equal((await paste(types)).trim(),'| A | B |\n| --- | --- |\n| C | D |');
+   }
+  });
  }finally{await desktop.close();}
  const context=await browser.newContext({viewport:{width:1000,height:1100},hasTouch:true,isMobile:true});const page=await context.newPage();page.setDefaultTimeout(6000);page.on('pageerror',e=>errors.push(e.message));
  await page.goto(fixtureUrl);await page.waitForFunction(()=>window.ready);
