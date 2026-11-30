@@ -49,6 +49,14 @@ test('a list annotation ends at the last line explicitly marked with >', () => {
   assert.deepEqual([blockAtLine(source, 3).kind, blockAtLine(source, 3).startLine], ['list', 3]);
 });
 
+test('an annotation aligned with a nested list marker belongs to the preceding item', () => {
+  const source = '- Outer\n\t- Parent\n\t\t- Target\n\t\t>first note\n\t\t>second note\n\t- Next section\n';
+  const index = new BlockIndex(source);
+  assert.deepEqual([...index.listAnnotations()].map(({ owner, first, after }) => [owner, first, after]), [[2, 3, 5]]);
+  assert.equal(index.at(2).endLine, 4);
+  assert.equal(index.at(5).startLine, 5);
+});
+
 test('indented text after an annotation is outside its quote block', () => {
   const source = '- Topic\n    >note\n    Existing text\n    - Child\n';
   assert.equal(blockAtLine(source, 1).endLine, 1);

@@ -1,16 +1,25 @@
 import { RangeSetBuilder, StateField, type Text } from '@codemirror/state';
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view';
-import { BlockIndex } from './block-drag';
+import { BlockIndex, indentWidthOf } from './block-drag';
 
 const outsideAnnotation = Decoration.line({ class: 'taube-after-list-annotation' });
 
 function annotationDecorations(doc: Text): DecorationSet {
     const source = doc.toString();
-    if (!/\n[ \t]+>/.test(source)) return Decoration.none;
+    if (!/\n[ \t]*>/.test(source)) return Decoration.none;
 
     const index = new BlockIndex(source);
     const ranges = new RangeSetBuilder<Decoration>();
-    for (const { after } of index.listAnnotations()) {
+    for (const { owner, first, after } of index.listAnnotations()) {
+        const indent = indentWidthOf(index.lines[owner]);
+        const annotationLine = Decoration.line({
+            class: 'taube-list-annotation',
+            attributes: { style: '--taube-list-annotation-indent: ' + indent },
+        });
+        for (let line = first; line < after; line++) {
+            const from = doc.line(line + 1).from;
+            ranges.add(from, from, annotationLine);
+        }
         for (let line = after; line < index.lines.length; line++) {
             const text = index.lines[line];
             if (!text.trim() || /^[ \t]*>/.test(text) || index.isFenced(line)) break;

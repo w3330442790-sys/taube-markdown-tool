@@ -57,6 +57,22 @@ const server = http.createServer((req, res) => {
         assert.equal(result.nextItem, 'Next item');
       }
     });
+    await check('same-indent Tab annotations stop before a sibling or parent-level list item', async () => {
+      for (const indent of ['\t', '\t\t']) {
+        const next = indent + '- Next item';
+        const source = '# Section\n- Parent\n\t\t- Target item\n\t\t>first note\n\t\t>second note\n' + next + '\n';
+        const html = '<ul><li data-line="1">Target item<blockquote><p>first note<br>\nsecond note<br>\n' +
+          '<i>Existing text</i></p></blockquote></li><li data-line="4">Next item</li></ul>';
+        const content = source.replace(next, '\t\tExisting text\n' + next);
+        const result = await page.evaluate(({content, html}) => window.listAnnotationTest(content, html), {content, html});
+        assert.equal(result.document, content);
+        assert.deepEqual(result.annotationLevels.map(Number), [8, 8]);
+        assert.deepEqual(result.outside, ['\t\tExisting text', next]);
+        assert.equal(result.quote.replace(/\s+/g, ' '), 'first note second note');
+        assert.equal(result.following, 'Existing text');
+        assert.equal(result.nextItem, 'Next item');
+      }
+    });
     await check('bidirectional source sync keeps duplicate annotations through moves, rename, style and legacy cleanup',async()=>{
       const result=await page.evaluate(async()=>{
         const api=window.markdownSync,plugin=window.plugin;

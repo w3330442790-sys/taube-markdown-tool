@@ -18,6 +18,7 @@ import { listAnnotationExtension, separateListAnnotationText } from '../src/list
     const result = {
         document: editor.state.doc.toString(),
         outside: Array.from(host.querySelectorAll('.taube-after-list-annotation'), el => el.textContent),
+        annotationLevels: Array.from(host.querySelectorAll<HTMLElement>('.taube-list-annotation'), el => el.style.getPropertyValue('--taube-list-annotation-indent')),
         quote: reading.querySelector('blockquote')?.textContent?.trim(),
         following: reading.querySelector('blockquote + p')?.textContent?.trim(),
         nextItem: reading.querySelectorAll('li')[1]?.textContent,

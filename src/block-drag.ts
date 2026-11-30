@@ -168,22 +168,30 @@ export class BlockIndex {
         return this.regions.find(region => line >= region.start && line <= region.end) ?? { start: line, end: line };
     }
 
+    private listAnnotationAt(owner: number, item: RegExpExecArray): { owner: number; first: number; after: number } | null {
+        const first = owner + 1;
+        const text = this.lines[first] ?? '';
+        if (this.fenced[owner] || !QUOTE_LINE.test(text) || /^[ \t]*>[ \t]*\[![^\]]+\]/.test(text)) return null;
+
+        const indent = indentWidthOf(text);
+        const ownerIndent = indentWidthOf(item[1]);
+        const contentIndent = listContentIndent(item);
+        if (indent !== ownerIndent && (indent < contentIndent || indent > contentIndent + 3)) return null;
+
+        let after = first + 1;
+        while (after < this.lines.length && QUOTE_LINE.test(this.lines[after]) &&
+            indentWidthOf(this.lines[after]) >= ownerIndent) after++;
+        return { owner, first, after };
+    }
+
     *listAnnotations(): IterableIterator<{ owner: number; first: number; after: number }> {
         for (let owner = 0; owner + 1 < this.lines.length; owner++) {
-            if (this.fenced[owner]) continue;
             const item = LIST_ITEM.exec(this.lines[owner]);
-            const first = owner + 1;
-            if (!item || !QUOTE_LINE.test(this.lines[first]) ||
-                /^[ \t]*>[ \t]*\[![^\]]+\]/.test(this.lines[first])) continue;
-            const indent = indentWidthOf(this.lines[first]);
-            const contentIndent = listContentIndent(item);
-            if (indent < contentIndent || indent > contentIndent + 3) continue;
-
-            let after = first + 1;
-            while (after < this.lines.length && QUOTE_LINE.test(this.lines[after]) &&
-                indentWidthOf(this.lines[after]) >= contentIndent) after++;
-            yield { owner, first, after };
-            owner = after - 1;
+            if (!item) continue;
+            const annotation = this.listAnnotationAt(owner, item);
+            if (!annotation) continue;
+            yield annotation;
+            owner = annotation.after - 1;
         }
     }
 
@@ -244,8 +252,9 @@ export class BlockIndex {
         const width = indentWidthOf(indent);
         const contentIndent = listContentIndent(item);
         const isNested = (text: string) => indentWidthOf(text) >= (LIST_ITEM.test(text) ? contentIndent : width + 1);
-        let end = start;
-        let line = start + 1;
+        const annotation = this.listAnnotationAt(start, item);
+        let line = annotation?.after ?? start + 1;
+        let end = line - 1;
         while (line < this.lines.length) {
             const text = this.lines[line];
             if (METADATA_LINE.test(text)) break;
