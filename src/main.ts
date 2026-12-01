@@ -1937,6 +1937,7 @@ export default class SideNote extends MindmapPluginBase {
         const component = new Component();
         component.load();
         await MarkdownRenderer.render(this.app, markdown, container, sourcePath, component);
+        this.preserveCommentLineBreaks(container);
         container.addEventListener("click", (e) => {
             const target = e.target as HTMLElement;
             const link = target.closest("a");
@@ -2417,6 +2418,7 @@ export default class SideNote extends MindmapPluginBase {
         document.body.appendChild(tooltip);
 
         await MarkdownRenderer.render(this.app, comment.comment, content, comment.filePath, component);
+        this.preserveCommentLineBreaks(content);
         if (this.readingTooltipEl !== tooltip || !anchor.isConnected) {
             component.unload();
             tooltip.remove();
@@ -2425,6 +2427,37 @@ export default class SideNote extends MindmapPluginBase {
 
         tooltip.classList.remove("is-loading");
         this.positionReadingTooltip(anchor, tooltip);
+    }
+
+    private preserveCommentLineBreaks(container: HTMLElement) {
+        const doc = container.ownerDocument;
+        const blocks = 'p, li, ul, ol, blockquote, pre, table, div, hr';
+        const walker = doc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+        const softBreakNodes: Text[] = [];
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const text = node as Text;
+            if (text.data.includes('\n') && text.parentElement?.closest('p, li, blockquote') &&
+                !text.parentElement.closest('pre, code, mjx-container')) {
+                softBreakNodes.push(text);
+            }
+        }
+        for (const node of softBreakNodes) {
+            const previous = node.previousSibling;
+            const next = node.nextSibling;
+            const parentIsBlock = node.parentElement?.matches(blocks);
+            const boundary = (sibling: ChildNode | null) =>
+                sibling?.nodeType === Node.ELEMENT_NODE && (sibling as Element).matches(blocks + ', br');
+            let text = node.data;
+            if (boundary(previous) || (!previous && parentIsBlock)) text = text.replace(/^\n+/, '');
+            if (boundary(next) || (!next && parentIsBlock)) text = text.replace(/\n+$/, '');
+            if (!text.includes('\n')) continue;
+            const fragment = createFragment();
+            text.split('\n').forEach((line, index) => {
+                if (index) fragment.append(createEl('br'));
+                fragment.append(doc.createTextNode(line));
+            });
+            node.replaceWith(fragment);
+        }
     }
 
     private registerReadingViewInteractions() {

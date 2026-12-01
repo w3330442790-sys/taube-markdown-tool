@@ -57,6 +57,22 @@ const server = http.createServer((req, res) => {
         assert.equal(result.nextItem, 'Next item');
       }
     });
+    await check('comment rendering preserves soft breaks without duplicating hard breaks or altering code', async () => {
+      const result = await page.evaluate(() => {
+        const root = document.createElement('div');
+        root.innerHTML = '<p><strong>first</strong>\nsecond<br>\nthird</p>' +
+          '<ul><li>example\nnext\n<ul><li>child</li></ul></li></ul><pre><code>one\ntwo\n</code></pre>';
+        window.plugin.preserveCommentLineBreaks(root);
+        return {
+          paragraph: root.querySelector('p').innerHTML,
+          listBreaks: root.querySelectorAll('li > br').length,
+          code: root.querySelector('code').textContent,
+        };
+      });
+      assert.equal(result.paragraph, '<strong>first</strong><br>second<br>\nthird');
+      assert.equal(result.listBreaks, 1);
+      assert.equal(result.code, 'one\ntwo\n');
+    });
     await check('same-indent Tab annotations stop before a sibling or parent-level list item', async () => {
       for (const indent of ['\t', '\t\t']) {
         const next = indent + '- Next item';

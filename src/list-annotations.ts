@@ -56,6 +56,17 @@ export const listAnnotationExtension = [
             const annotation = index.listAnnotationAt(ownerLine);
             if (!annotation || lineNumber >= annotation.after) return false;
 
+            if (!line.text.slice(prefix.length).trim()) {
+                const endOfOuterPrefix = line.from + prefix.lastIndexOf('>');
+                view.dispatch({
+                    changes: { from: endOfOuterPrefix, to: line.to },
+                    selection: { anchor: endOfOuterPrefix },
+                    userEvent: 'input.type',
+                    scrollIntoView: true,
+                });
+                return true;
+            }
+
             const insert = '\n' + prefix;
             const at = selection.main.head;
             view.dispatch({

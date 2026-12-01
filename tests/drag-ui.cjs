@@ -129,6 +129,15 @@ const server = http.createServer((req, res) => {
       assert.equal(await page.evaluate(() => window.doc()), source.replace('> first note', '> first note\n\t> second note'));
     });
 
+    await check('Enter on an empty annotation line returns to the list without carrying its marker', async () => {
+      await setup('- Parent\n\t- Owner\n\t> first note');
+      await page.evaluate(() => window.focusLine(3, true));
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('- Next item');
+      assert.equal(await page.evaluate(() => window.doc()), '- Parent\n\t- Owner\n\t> first note\n\t- Next item');
+    });
+
     await check('a blank line snaps to a visible drop gap', async () => {
       await setup('- first\n\n- second\n\n- third\n');
       const from = await handleBox(4);
