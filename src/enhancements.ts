@@ -4,13 +4,16 @@ export interface CommentFilter {
     markType?: Comment['markType'] | '';
     color?: string;
     orphanOnly?: boolean;
+    content?: 'comments' | 'marks';
 }
 export interface FilterPreset { name: string; filter: CommentFilter }
 export interface Preferences { filter: CommentFilter; presets: FilterPreset[] }
 
 export function filterComments(comments: Comment[], filter: CommentFilter, defaultColor: string, query = ''): Comment[] {
     const search = query.trim().toLowerCase();
+    const marksOnly = filter.content === 'marks';
     return comments.filter(c =>
+        (Boolean(c.comment?.trim()) !== marksOnly) &&
         (!filter.markType || (c.markType || 'highlight') === filter.markType) &&
         (!filter.color || (c.color || defaultColor).toLowerCase() === filter.color.toLowerCase()) &&
         (!filter.orphanOnly || c.isOrphaned) &&

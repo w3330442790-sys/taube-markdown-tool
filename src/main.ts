@@ -16,7 +16,7 @@ import { EditorView, Decoration, DecorationSet, ViewPlugin, ViewUpdate, hoverToo
 import { RangeSetBuilder, SelectionRange, StateEffect } from "@codemirror/state";
 import type { Text as EditorText } from "@codemirror/state";
 import { generateBinaryHash, generateHash } from "./hash";
-import { markPresentation } from './selection-tools';
+import { ANNOTATION_COLOR_PRESETS, DEFAULT_ANNOTATION_COLOR, markPresentation } from './selection-tools';
 import { migrateLegacyData } from './legacy-data';
 import { BlockIndex, mapPlanRange, planBlockMove, type MovePlan } from './block-drag';
 import { blockDragExtension, blockMoveEffect, dispatchBlockMove } from './drag-handles';
@@ -133,7 +133,7 @@ const DEFAULT_SETTINGS: SideNoteSettings = {
     showHighlights: true,
     markdownFolder: "side-note-comments",
     attachmentFolder: "side-note-attachments",
-    highlightColor: "#FFC800",
+    highlightColor: DEFAULT_ANNOTATION_COLOR,
     highlightOpacity: 0.2,
     enableSelectionToolbar: true,
     enableMarkdownToolbar: true,
@@ -157,15 +157,6 @@ const MARK_TYPE_OPTIONS: Array<{ value: CommentMarkType; label: string; icon: st
     { value: "bold", label: "加粗", icon: "bold" },
     { value: "none", label: "无标记（保留批注）", icon: "eraser" }
 ];
-
-const COLOR_PRESETS = [
-    { name: "红色", value: "#dc2626" },
-    { name: "紫色", value: "#8b5cf6" },
-    { name: "粉色", value: "#ec4899" },
-    { name: "蓝色", value: "#3b82f6" },
-    { name: "绿色", value: "#10b981" },
-    { name: "黄色", value: "#f59e0b" }
-] as const;
 
 const ACTIVE_COMMENT_MODAL_KEY = '__sidenoteActiveCommentModal';
 type SideNoteWindow = Window & { [ACTIVE_COMMENT_MODAL_KEY]?: CommentModal };
@@ -427,6 +418,11 @@ class SideNoteView extends ItemView {
             void this.plugin.savePreferences().catch(() => new Notice('筛选保存失败，请重试'));
             this.renderView();
         };
+        const content = controls.createEl('select', { cls: 'sidenote-content-filter', attr: { 'aria-label': '筛选批注内容' } });
+        content.createEl('option', { text: '有批注文字', value: 'comments' });
+        content.createEl('option', { text: '非批注内容', value: 'marks' });
+        content.value = filter.content || 'comments';
+        content.onchange = () => apply({ ...filter, content: content.value === 'marks' ? 'marks' : undefined });
         const style = controls.createEl('select', { attr: { 'aria-label': '筛选标记样式' } });
         style.createEl('option', { text: '全部样式', value: '' });
         MARK_TYPE_OPTIONS.forEach(x => style.createEl('option', { text: x.label, value: x.value }));
@@ -434,16 +430,16 @@ class SideNoteView extends ItemView {
         style.onchange = () => apply({ ...filter, markType: style.value as CommentFilter['markType'] });
         const colors = controls.createEl('select', { attr: { 'aria-label': '筛选标记颜色' } });
         colors.createEl('option', { text: '全部颜色', value: '' });
-        const values = new Set(COLOR_PRESETS.map(c => c.value.toLowerCase()));
+        const values = new Set(ANNOTATION_COLOR_PRESETS.map(c => c.value.toLowerCase()));
         values.add(this.plugin.toolSettings.highlightColor.toLowerCase());
         this.plugin.commentManager.getCommentsForFile(this.file?.path || '').forEach(c => values.add((c.color || this.plugin.toolSettings.highlightColor).toLowerCase()));
         if (filter.color) values.add(filter.color.toLowerCase());
-        values.forEach(value => colors.createEl('option', { value, text: COLOR_PRESETS.find(c => c.value === value)?.name || (value === '#ffc800' ? '默认黄色 #ffc800' : value) }));
+        values.forEach(value => colors.createEl('option', { value, text: ANNOTATION_COLOR_PRESETS.find(c => c.value === value)?.name || (value === '#ffc800' ? '默认黄色 #ffc800' : value) }));
         colors.value = filter.color || '';
         colors.onchange = () => apply({ ...filter, color: colors.value });
         const orphans = controls.createEl('button', { text: `定位异常 ${this.plugin.commentManager.getCommentsForFile(this.file?.path || '').filter(c => c.isOrphaned).length}` });
         orphans.setAttribute('aria-pressed', String(!!filter.orphanOnly));
-        orphans.onclick = () => apply(filter.orphanOnly ? {} : { orphanOnly: true });
+        orphans.onclick = () => apply({ ...filter, orphanOnly: !filter.orphanOnly });
         const orphanCount = this.plugin.commentManager.getOrphanedCommentCount();
         if (orphanCount > 0) {
             const repair = controls.createEl('button', { text: '批量修复', cls: 'sidenote-repair-orphans' });
@@ -451,7 +447,7 @@ class SideNoteView extends ItemView {
             repair.title = '先校验原位置，再按唯一文本、标题段和上下文自动恢复；无法确定的仍保留为定位异常';
             repair.onclick = () => { void this.plugin.repairOrphanedComments(); };
         }
-        controls.createEl('button', { text: '显示全部' }).onclick = () => { this.searchQuery = ''; apply({}); };
+        controls.createEl('button', { text: '显示全部', attr: { title: '清除其他筛选，保留当前批注内容类型' } }).onclick = () => { this.searchQuery = ''; apply({ content: filter.content }); };
         const preset = controls.createEl('select', { attr: { 'aria-label': '常用筛选' } });
         preset.createEl('option', { text: '常用筛选…', value: '' });
         this.plugin.preferences.presets.forEach((p, i) => preset.createEl('option', { text: p.name, value: String(i) }));
@@ -570,14 +566,10 @@ class SideNoteView extends ItemView {
             return;
         }
 
-        let commentsForFile = filterComments(this.plugin.commentManager.getCommentsForFile(this.file.path), this.plugin.preferences.filter, this.plugin.toolSettings.highlightColor);
-
-        if (this.searchQuery) {
-            commentsForFile = commentsForFile.filter(c => 
-                (c.comment && c.comment.toLowerCase().includes(this.searchQuery)) || 
-                (c.selectedText && c.selectedText.toLowerCase().includes(this.searchQuery))
-            );
-        }
+        const commentsForFile = filterComments(
+            this.plugin.commentManager.getCommentsForFile(this.file.path),
+            this.plugin.preferences.filter, this.plugin.toolSettings.highlightColor, this.searchQuery,
+        );
 
         if (this.plugin.toolSettings.commentSortOrder === "position") {
             commentsForFile.sort((a, b) => {
@@ -594,7 +586,7 @@ class SideNoteView extends ItemView {
         // leaving it at its document position (which is often at the bottom).
         const activeComment = this.activeCommentTimestamp === null
             ? undefined
-            : this.plugin.commentManager.getCommentsForFile(this.file.path).find(c => c.timestamp === this.activeCommentTimestamp);
+            : commentsForFile.find(c => c.timestamp === this.activeCommentTimestamp);
         const displayComments = activeComment
             ? [activeComment, ...commentsForFile.filter(c => c.timestamp !== activeComment.timestamp)]
             : commentsForFile;
@@ -727,7 +719,12 @@ class SideNoteView extends ItemView {
             }
         } else {
             const emptyStateEl = container.createDiv("sidenote-empty-state");
-            emptyStateEl.createEl("p", { text: this.searchQuery || Object.values(this.plugin.preferences.filter).some(Boolean) ? "没有符合筛选条件的批注。" : "当前笔记还没有批注。" });
+            const marksOnly = this.plugin.preferences.filter.content === 'marks';
+            emptyStateEl.createEl("p", { text: marksOnly
+                ? "当前筛选下没有非批注内容。"
+                : this.searchQuery || Object.values(this.plugin.preferences.filter).some(Boolean)
+                    ? "没有符合筛选条件的批注。"
+                    : "当前笔记还没有文字批注。" });
         }
     }
     
@@ -894,7 +891,7 @@ class CommentModal {
             this.comment = options.comment;
             this.selectedText = this.comment.selectedText || "";
             this.filePath = this.comment.filePath;
-            this.colorInput = this.comment.color || plugin.toolSettings.highlightColor || "#FFC800";
+            this.colorInput = this.comment.color || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
             this.markType = this.comment.markType || "highlight";
             this.commentText = this.comment.comment || "";
             this.editBaseline = options.restoredDraft?.baseVersion ?? commentEditVersion(this.comment);
@@ -902,7 +899,7 @@ class CommentModal {
             this.comment = null;
             this.selectedText = options.selectedText || "";
             this.filePath = options.filePath || "";
-            this.colorInput = options.initialColor || plugin.toolSettings.highlightColor || "#FFC800";
+            this.colorInput = options.initialColor || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
             this.markType = options.initialMarkType || "highlight";
             this.commentText = "";
             this.onSubmitAdd = options.onSubmitAdd;
@@ -1084,11 +1081,12 @@ class CommentModal {
             this.persistDraft();
         };
 
-        COLOR_PRESETS.forEach(color => {
+        ANNOTATION_COLOR_PRESETS.forEach(color => {
             const circle = createEl('button');
             circle.type = 'button';
             circle.className = 'sidenote-color-circle';
             circle.style.setProperty('--circle-color', color.value);
+            circle.style.setProperty('--circle-swatch', color.swatch);
             circle.title = color.name;
             circle.setAttribute('aria-label', color.name);
             circle.setAttribute('aria-pressed', 'false');
@@ -1464,7 +1462,7 @@ class SideNoteSettingTab extends PluginSettingTab {
                 name: "新批注默认颜色",
                 desc: "仅影响之后创建的批注。",
                 render: (setting: Setting) => setting.addColorPicker((colorPicker) => colorPicker
-                    .setValue(this.plugin.toolSettings.highlightColor || "#FFC800")
+                    .setValue(this.plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor)
                     .onChange(async (value: string) => {
                         this.plugin.toolSettings.highlightColor = value;
                         await this.plugin.saveToolData();
@@ -1598,7 +1596,7 @@ class SideNoteSettingTab extends PluginSettingTab {
                     .onClick(() => this.plugin.openHotkeySettings(command.commandName)));
         });
         new Setting(containerEl).setName("新批注默认颜色").setDesc("仅影响之后创建的批注。") .addColorPicker((colorPicker) =>
-                colorPicker.setValue(this.plugin.toolSettings.highlightColor || "#FFC800").onChange(async (value: string) => {
+                colorPicker.setValue(this.plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor).onChange(async (value: string) => {
                     this.plugin.toolSettings.highlightColor = value;
                     await this.plugin.saveToolData();
                     this.plugin.applyHighlightColor();
@@ -1748,7 +1746,8 @@ export default class SideNote extends MindmapPluginBase {
             const validFilter = (filter: CommentFilter) => !!filter && typeof filter === 'object' &&
                 (filter.color === undefined || (typeof filter.color === 'string' && (!filter.color || /^#[0-9a-f]{6}$/i.test(filter.color)))) &&
                 (filter.markType === undefined || ['', 'highlight', 'underline', 'strikethrough', 'bold', 'text-color', 'none'].includes(filter.markType)) &&
-                (filter.orphanOnly === undefined || typeof filter.orphanOnly === 'boolean');
+                (filter.orphanOnly === undefined || typeof filter.orphanOnly === 'boolean') &&
+                (filter.content === undefined || filter.content === 'comments' || filter.content === 'marks');
             if (!value || !validFilter(value.filter) || !Array.isArray(value.presets) || value.presets.some(p => !p || typeof p.name !== 'string' || !validFilter(p.filter))) throw Error('invalid preferences');
             this.preferences = value;
         } catch (error) { this.preferenceLoadFailed = true; console.error(error); new Notice('筛选配置读取失败，已保留原文件；当前筛选仅本次有效。'); }
@@ -2374,7 +2373,7 @@ export default class SideNote extends MindmapPluginBase {
         tooltip.classList.add("is-loading");
 
         const accentBar = tooltip.createDiv("sidenote-tooltip-accent");
-        accentBar.style.background = comment.color || this.toolSettings.highlightColor || "#FFC800";
+        accentBar.style.background = comment.color || this.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
         const body = tooltip.createDiv("sidenote-tooltip-body");
         const content = body.createDiv("sidenote-tooltip-content markdown-rendered");
         const metaRow = body.createDiv("sidenote-tooltip-meta");
@@ -4521,7 +4520,7 @@ export default class SideNote extends MindmapPluginBase {
                     btn.setAttribute('aria-pressed', 'false');
                     setIcon(btn, iconName);
                     btn.onclick = async () => {
-                        const color = markType === 'text-color' ? '#dc2626' : (this.toolbar?.querySelector('.sidenote-toolbar-color-picker') as HTMLInputElement)?.value || plugin.toolSettings.highlightColor || "#FFC800";
+                        const color = markType === 'text-color' ? '#dc2626' : (this.toolbar?.querySelector('.sidenote-toolbar-color-picker') as HTMLInputElement)?.value || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
                         await plugin.handleAddCommentFromEditorView(this.view, markType, color, skipModal);
                     };
                     return btn;
@@ -4559,7 +4558,7 @@ export default class SideNote extends MindmapPluginBase {
                 const colorPicker = createEl('input');
                 colorPicker.type = 'color';
                 colorPicker.className = 'sidenote-toolbar-color-picker';
-                colorPicker.value = plugin.toolSettings.highlightColor || "#FFC800";
+                colorPicker.value = plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
 
                 let activeCircle: HTMLElement | null = null;
                 const updateActiveCircle = (circle: HTMLElement | null) => {
@@ -4574,12 +4573,13 @@ export default class SideNote extends MindmapPluginBase {
                     activeCircle = circle;
                 };
 
-                COLOR_PRESETS.forEach(color => {
+                ANNOTATION_COLOR_PRESETS.forEach(color => {
                     const circle = createEl('button');
                     circle.type = 'button';
                     circle.className = 'sidenote-color-circle';
                     circle.style.setProperty('--circle-color', color.value);
-                    circle.title = `文字颜色 · ${color.name}`;
+                    circle.style.setProperty('--circle-swatch', color.swatch);
+                    circle.title = color.name;
                     circle.setAttribute('aria-label', circle.title);
                     circle.setAttribute('aria-pressed', 'false');
                     if (colorPicker.value.toLowerCase() === color.value.toLowerCase()) {
@@ -4670,7 +4670,7 @@ export default class SideNote extends MindmapPluginBase {
 
                     // 左侧颜色 accent bar
                     const accentBar = dom.createDiv("sidenote-tooltip-accent");
-                    accentBar.style.background = hoveredComment.color || "#FFC800";
+                    accentBar.style.background = hoveredComment.color || DEFAULT_SETTINGS.highlightColor;
 
                     // 右侧主体区
                     const body = dom.createDiv("sidenote-tooltip-body");

@@ -403,6 +403,26 @@ const server = http.createServer((req, res) => {
       await reset();
       assert.equal(await page.getByLabel('筛选标记样式').isVisible(), true);
     });
+    await check('sidebar hides mark-only entries until explicitly selected, even if a mark is clicked', async () => {
+      await page.evaluate(() => {
+        const plugin = window.plugin;
+        const source = plugin.comments[0];
+        plugin.comments.push({ ...source, timestamp: 9001, comment: '  ', markType: 'highlight', color: '#c0504d' });
+        window.view.highlightComment(9001);
+      });
+      const content = page.getByLabel('筛选批注内容');
+      const bareMark = page.locator('[data-comment-timestamp="9001"]');
+      assert.equal(await content.inputValue(), 'comments');
+      assert.equal(await bareMark.count(), 0);
+      await content.selectOption('marks');
+      await bareMark.waitFor();
+      assert.equal(await page.locator('.sidenote-comment-item').count(), 1);
+      await page.getByRole('button', { name: '显示全部', exact: true }).click();
+      await bareMark.waitFor();
+      await content.selectOption('comments');
+      await bareMark.waitFor({ state: 'detached' });
+      await reset();
+    });
     await check('combined filter affects list only and does not write annotation files', async () => {
       await page.getByLabel('筛选标记样式').selectOption('underline'); await page.getByLabel('筛选标记颜色').selectOption('#ec4899');
       assert.equal(await page.locator('.sidenote-comment-item').count(), 2);

@@ -933,7 +933,7 @@ button.sidenote-menu-button {
     height: 22px;
     border-radius: 50%;
     cursor: pointer;
-    background-color: var(--circle-color);
+    background-color: var(--circle-swatch, var(--circle-color));
     border: 1.5px solid rgba(0, 0, 0, 0.08);
     transition: transform var(--sc-duration-normal) var(--sc-ease-spring),
                 box-shadow var(--sc-duration-normal) var(--sc-ease-out);
@@ -950,7 +950,7 @@ button.sidenote-menu-button {
 }
 
 button.sidenote-color-circle:not(.custom-color) {
-    background-color: var(--circle-color);
+    background-color: var(--circle-swatch, var(--circle-color));
 }
 
 .theme-dark .sidenote-color-circle {
@@ -1550,6 +1550,7 @@ body.is-mobile .sidenote-modal-floating {
     flex-shrink: 0; min-width: 0;
 }
 .sidenote-filters select, .sidenote-presets select { flex: 1 1 76px; width: 0; min-width: 0; max-width: 100%; height: 30px; min-height: 30px; padding: 0 4px; font-size: 0.82em; }
+.sidenote-filters .sidenote-content-filter { flex-basis: 92px; min-width: 84px; }
 .sidenote-filters button, .sidenote-presets button, .sidenote-navigation button,
 .sidenote-rebind-bar button { white-space: nowrap; height: 30px; min-height: 30px; padding: 0 8px; font-size: 0.82em; }
 .sidenote-navigation { align-items: center; justify-content: space-between; padding: 4px 8px; }
@@ -1586,9 +1587,12 @@ body.is-mobile .sidenote-modal-floating button, body.is-mobile .sidenote-modal-f
     .sidenote-view-container button, .sidenote-view-container select,
     .sidenote-modal-floating button, .sidenote-modal-floating .sidenote-color-circle { min-height: 44px; min-width: 44px; }
 }
+@container (min-width: 560px) {
+    .sidenote-filters { flex-wrap: nowrap; }
+}
 @container (max-width: 280px) {
     .sidenote-toolbar input { flex-basis: 100% !important; }
-    .sidenote-filters select, .sidenote-presets select { flex-basis: 100%; }
+    .sidenote-filters select, .sidenote-filters .sidenote-content-filter, .sidenote-presets select { flex-basis: 100%; }
     .sidenote-presets button { flex: 1 1 40%; }
 }
 

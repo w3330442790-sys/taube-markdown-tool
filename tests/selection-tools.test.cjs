@@ -55,3 +55,13 @@ test('Word export uses foreground color without introducing background shading',
   const legacy = mod.exports.runOptionsFor({}, [{ comment }]);
   assert.deepEqual(legacy.shading, { fill: 'FFC800' });
 });
+
+test('Office-inspired presets keep solid ink distinct from the light color swatch', () => {
+  assert.ok(Array.isArray(tools.ANNOTATION_COLOR_PRESETS));
+  const red = tools.ANNOTATION_COLOR_PRESETS.find(preset => preset.name === '浅红');
+  const blue = tools.ANNOTATION_COLOR_PRESETS.find(preset => preset.name === '浅蓝');
+  assert.deepEqual(red, { name: '浅红', value: '#c0504d', swatch: '#f2dcdb' });
+  assert.deepEqual(blue, { name: '浅蓝', value: '#4f81bd', swatch: '#dce6f1' });
+  assert.match(tools.markPresentation({ ...comment, color: red.value }, .2).style,
+    /--sidenote-highlight-color: rgba\(192, 80, 77, 0.2\)/);
+});
