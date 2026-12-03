@@ -23,6 +23,73 @@ const server = http.createServer((req, res) => {
   const reset = async (mobile = false) => { await page.evaluate(mobile => { window.failWrite = false; localStorage.clear(); return window.setup(mobile); }, mobile); await page.locator('.sidenote-comment-item').first().waitFor(); };
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}`); await page.waitForFunction(() => window.setup); await reset();
+    await check('preset and custom colors preserve the style chosen in the comment editor', async () => {
+      await page.evaluate(() => window.openEdit());
+      const modal = page.locator('.sidenote-modal-floating');
+      const underline = modal.locator('[data-mark-type="underline"]');
+      const textColor = modal.locator('[data-mark-type="text-color"]');
+      await modal.locator('button.sidenote-color-circle').first().click();
+      assert.equal(await underline.getAttribute('aria-pressed'), 'true');
+
+      await textColor.click();
+      await modal.getByLabel('文字颜色色板', { exact: true }).click();
+      await modal.getByLabel('选择自定义文字颜色', { exact: true }).fill('#2468ac');
+      assert.equal(await textColor.getAttribute('aria-pressed'), 'true');
+      assert.equal(await underline.getAttribute('aria-pressed'), 'false');
+      await modal.getByRole('button', { name: '保存', exact: true }).click();
+      await modal.waitFor({ state: 'detached' });
+      const saved = await page.evaluate(() => window.plugin.comments.find(comment => comment.timestamp === 1));
+      assert.equal(saved.markType, 'text-color');
+      assert.equal(saved.color, '#2468ac');
+      assert.equal(saved.comment, '批注1');
+      await reset();
+    });
+    await check('explicit Markdown annotations leave existing text and the next item outside', async () => {
+      const source = '# Section\n- Topic\n    >first note\n    >**second note**\n    Existing text\n - **Next item**\n';
+      for (const lineBreak of ['<br>\n', '\n']) {
+        const html = '<ul><li data-line="0">Topic<blockquote><p>first note' + lineBreak +
+          '<strong>second note</strong>' + lineBreak +
+          '<i>Existing text</i></p></blockquote></li><li data-line="4"><strong>Next item</strong></li></ul>';
+        const result = await page.evaluate(({source,html}) => window.listAnnotationTest(source, html), {source,html});
+        assert.equal(result.document, source);
+        assert.deepEqual(result.outside, ['    Existing text', ' - **Next item**']);
+        assert.equal(result.quote.replace(/\s+/g, ' '), 'first note second note');
+        assert.equal(result.following, 'Existing text');
+        assert.equal(result.nextItem, 'Next item');
+      }
+    });
+    await check('comment rendering preserves soft breaks without duplicating hard breaks or altering code', async () => {
+      const result = await page.evaluate(() => {
+        const root = document.createElement('div');
+        root.innerHTML = '<p><strong>first</strong>\nsecond<br>\nthird</p>' +
+          '<ul><li>example\nnext\n<ul><li>child</li></ul></li></ul><pre><code>one\ntwo\n</code></pre>';
+        window.plugin.preserveCommentLineBreaks(root);
+        return {
+          paragraph: root.querySelector('p').innerHTML,
+          listBreaks: root.querySelectorAll('li > br').length,
+          code: root.querySelector('code').textContent,
+        };
+      });
+      assert.equal(result.paragraph, '<strong>first</strong><br>second<br>\nthird');
+      assert.equal(result.listBreaks, 1);
+      assert.equal(result.code, 'one\ntwo\n');
+    });
+    await check('same-indent Tab annotations stop before a sibling or parent-level list item', async () => {
+      for (const indent of ['\t', '\t\t']) {
+        const next = indent + '- Next item';
+        const source = '# Section\n- Parent\n\t\t- Target item\n\t\t>first note\n\t\t>second note\n' + next + '\n';
+        const html = '<ul><li data-line="1">Target item<blockquote><p>first note<br>\nsecond note<br>\n' +
+          '<i>Existing text</i></p></blockquote></li><li data-line="4">Next item</li></ul>';
+        const content = source.replace(next, '\t\tExisting text\n' + next);
+        const result = await page.evaluate(({content, html}) => window.listAnnotationTest(content, html), {content, html});
+        assert.equal(result.document, content);
+        assert.deepEqual(result.annotationLevels.map(Number), [8, 8]);
+        assert.deepEqual(result.outside, ['\t\tExisting text', next]);
+        assert.equal(result.quote.replace(/\s+/g, ' '), 'first note second note');
+        assert.equal(result.following, 'Existing text');
+        assert.equal(result.nextItem, 'Next item');
+      }
+    });
     await check('bidirectional source sync keeps duplicate annotations through moves, rename, style and legacy cleanup',async()=>{
       const result=await page.evaluate(async()=>{
         const api=window.markdownSync,plugin=window.plugin;
@@ -336,6 +403,26 @@ const server = http.createServer((req, res) => {
       await page.screenshot({ path: path.join(root, 'artifacts/options-collapsed.png') });
       await reset();
       assert.equal(await page.getByLabel('筛选标记样式').isVisible(), true);
+    });
+    await check('sidebar hides mark-only entries until explicitly selected, even if a mark is clicked', async () => {
+      await page.evaluate(() => {
+        const plugin = window.plugin;
+        const source = plugin.comments[0];
+        plugin.comments.push({ ...source, timestamp: 9001, comment: '  ', markType: 'highlight', color: '#c0504d' });
+        window.view.highlightComment(9001);
+      });
+      const content = page.getByLabel('筛选批注内容');
+      const bareMark = page.locator('[data-comment-timestamp="9001"]');
+      assert.equal(await content.inputValue(), 'comments');
+      assert.equal(await bareMark.count(), 0);
+      await content.selectOption('marks');
+      await bareMark.waitFor();
+      assert.equal(await page.locator('.sidenote-comment-item').count(), 1);
+      await page.getByRole('button', { name: '显示全部', exact: true }).click();
+      await bareMark.waitFor();
+      await content.selectOption('comments');
+      await bareMark.waitFor({ state: 'detached' });
+      await reset();
     });
     await check('combined filter affects list only and does not write annotation files', async () => {
       await page.getByLabel('筛选标记样式').selectOption('underline'); await page.getByLabel('筛选标记颜色').selectOption('#ec4899');

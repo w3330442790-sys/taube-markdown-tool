@@ -77,3 +77,13 @@ test('corrupt draft storage is reported and never overwritten', () => {
   assert.throws(() => store.list()); assert.throws(() => store.put({ key: 'a' }));
   assert.equal(raw, '{bad');
 });
+
+test('the annotation sidebar defaults to written comments and can explicitly show marks without a body', () => {
+  const entries = [record(), record({ timestamp: 124, comment: '' }), record({ timestamp: 125, comment: ' \n\t' }),
+    record({ timestamp: 126, comment: '', commentPath: 'comments/body.md' })];
+  const ids = (filter, query = '') => core.filterComments(entries, filter, '#ffc800', query).map(c => c.timestamp);
+  assert.deepEqual(ids({}), [123]);
+  assert.deepEqual(ids({ content: 'marks' }), [124, 125, 126]);
+  assert.deepEqual(ids({ content: 'comments' }, '原文'), [123]);
+  assert.deepEqual(ids({ content: 'marks' }, '正文'), []);
+});

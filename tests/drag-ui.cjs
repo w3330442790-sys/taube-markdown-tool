@@ -61,6 +61,18 @@ const server = http.createServer((req, res) => {
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForFunction(() => window.setup);
 
+    await check('Tab after a quote nests the list branch and supports undo', async () => {
+      const before = '- Heat\n\t- First diagnosis\n\t- Second diagnosis\n\t\t- Target text\n\n> Mnemonic text\n\n- Next diagnosis\n\t- Existing child\n- Following diagnosis\n';
+      const after = before.replace('> Mnemonic', '\t\t  > Mnemonic')
+        .replace('- Next diagnosis\n\t- Existing child', '\t- Next diagnosis\n\t\t- Existing child');
+      await setup(before);
+      await page.evaluate(() => window.focusLine(8));
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => window.doc()), after);
+      await page.keyboard.press('Control+z');
+      assert.equal(await page.evaluate(() => window.doc()), before);
+    });
+
     await check('handles appear only for real block starts and not for the metadata comment', async () => {
       await setup('# A\n\nalpha\n\n# B\n\nbeta\n<!-- markdown-tool:v1 abc -->\n');
       assert.equal(await page.evaluate(() => window.handleCount()), 4);
@@ -106,6 +118,59 @@ const server = http.createServer((req, res) => {
       assert.equal(await page.evaluate(() => window.drag(4, 1, 0.2)), true);
       assert.equal(await page.evaluate(() => window.doc()), '# B\n\nbeta\n\n# A\n\nalpha\n');
       assert.equal(await page.evaluate(() => window.moves[0].mode), 'before');
+    });
+
+    await check('Enter continues an annotation at the same indentation', async () => {
+      const source = '- Parent\n\t- Owner\n\t> first note\n- Following item\n';
+      await setup(source);
+      await page.evaluate(() => window.focusLine(3, true));
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('second note');
+      assert.equal(await page.evaluate(() => window.doc()), source.replace('> first note', '> first note\n\t> second note'));
+    });
+
+    await check('Enter on an empty annotation line returns to the list without carrying its marker', async () => {
+      await setup('- Parent\n\t- Owner\n\t> first note');
+      await page.evaluate(() => window.focusLine(3, true));
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('- Next item');
+      assert.equal(await page.evaluate(() => window.doc()), '- Parent\n\t- Owner\n\t> first note\n\t- Next item');
+    });
+
+    await check('a blank line snaps to a visible drop gap', async () => {
+      await setup('- first\n\n- second\n\n- third\n');
+      const from = await handleBox(4);
+      const to = await linePoint(2, 0.5);
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x, to.y);
+      await page.waitForFunction(() => document.querySelector('.mt-drop-indicator:not([hidden])'), null, { timeout: 1500 });
+      await page.mouse.up();
+      const text = await page.evaluate(() => window.doc());
+      assert.ok(text.indexOf('- first') < text.indexOf('- third'));
+      assert.ok(text.indexOf('- third') < text.indexOf('- second'));
+    });
+
+    await check('holding the pointer at the edge keeps scrolling a long note', async () => {
+      const source = Array.from({ length: 1200 }, (_, i) => '- item ' + i).join('\n');
+      await setup(source);
+      const bounds = await page.locator('.cm-editor').evaluate(el => {
+        el.style.height = '250px';
+        const rect = el.getBoundingClientRect();
+        return { x: rect.left + 80, y: rect.bottom - 5 };
+      });
+      const from = await handleBox(0);
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(bounds.x, bounds.y);
+      await page.waitForFunction(() => document.querySelector('.cm-scroller').scrollTop > 80, null, { timeout: 2000 });
+      await page.keyboard.press('Escape');
+      await page.mouse.up();
+      const stoppedAt = await page.locator('.cm-scroller').evaluate(el => el.scrollTop);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.locator('.cm-scroller').evaluate(el => el.scrollTop), stoppedAt);
+      assert.equal(await page.evaluate(() => window.doc()), source);
     });
 
     await check('escape cancels the drag without changing the document', async () => {

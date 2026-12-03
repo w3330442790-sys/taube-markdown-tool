@@ -26,6 +26,17 @@ const server = http.createServer((req,res) => { res.setHeader('Content-Type','te
     assert.equal(await page.evaluate(() => window.selectionPlugin.comments[0].color), '#dc2626');
     assert.equal(await page.evaluate(() => window.selectionCM.state.sliceDoc(window.selectionCM.state.selection.main.from, window.selectionCM.state.selection.main.to)), '重点原文');
     await page.evaluate(() => window.openSelectionTools());
+    await toolbar.getByLabel('文字颜色色板', { exact:true }).click();
+    assert.equal(await toolbar.getByText('主题颜色',{exact:true}).isVisible(),true);
+    assert.equal(await toolbar.getByText('标准色',{exact:true}).isVisible(),true);
+    await toolbar.getByRole('button',{name:'文字颜色 #4472c4',exact:true}).click();
+    await page.waitForFunction(() => window.selectionPlugin.comments[0].markType === 'text-color' && window.selectionPlugin.comments[0].color === '#4472c4');
+    await page.evaluate(() => window.openSelectionTools());
+    await toolbar.getByRole('button',{name:'下划线',exact:true}).click();
+    assert.deepEqual(await page.evaluate(() => ({markType:window.selectionPlugin.comments[0].markType,color:window.selectionPlugin.comments[0].color})), {markType:'underline',color:'#ffc800'});
+    await page.evaluate(() => window.openSelectionTools());
+    await toolbar.getByRole('button',{name:'文字标红',exact:true}).click();
+    await page.evaluate(() => window.openSelectionTools());
     await toolbar.getByRole('button',{name:'清除所选标记（保留批注）',exact:true}).click();
     assert.deepEqual(await page.evaluate(() => ({type:window.selectionPlugin.comments[0].markType,body:window.selectionPlugin.comments[0].comment,count:window.selectionPlugin.comments.length})), {type:'none',body:'保留批注正文',count:1});
     assert.equal(await page.evaluate(() => window.selectionPlugin.comments[0].color), '#dc2626');
@@ -33,14 +44,14 @@ const server = http.createServer((req,res) => { res.setHeader('Content-Type','te
     const preset = toolbar.locator('.sidenote-color-circle:not(.custom-color)').first();
     const presetColor = await preset.evaluate(el => el.style.getPropertyValue('--circle-color').toLowerCase());
     await preset.click();
-    await page.waitForFunction(color => window.selectionPlugin.comments[0].markType === 'text-color' && window.selectionPlugin.comments[0].color.toLowerCase() === color, presetColor);
+    await page.waitForFunction(color => window.selectionPlugin.comments[0].markType === 'highlight' && window.selectionPlugin.comments[0].color.toLowerCase() === color, presetColor);
     await page.evaluate(() => window.openSelectionTools());
-    await toolbar.locator('input[type=color]').evaluate(input => {
+    await toolbar.locator('input.sidenote-toolbar-color-picker').evaluate(input => {
       input.value = '#27558a';
       input.dispatchEvent(new Event('input', {bubbles:true}));
       input.dispatchEvent(new Event('change', {bubbles:true}));
     });
-    await page.waitForFunction(() => window.selectionPlugin.comments[0].markType === 'text-color' && window.selectionPlugin.comments[0].color === '#27558a');
+    await page.waitForFunction(() => window.selectionPlugin.comments[0].markType === 'highlight' && window.selectionPlugin.comments[0].color === '#27558a');
     await page.evaluate(() => window.openSelectionTools());
     await toolbar.getByRole('button',{name:'文字标红',exact:true}).click();
     await page.evaluate(() => window.selectionSetup(false));
@@ -54,6 +65,6 @@ const server = http.createServer((req,res) => { res.setHeader('Content-Type','te
     const box = await toolbar.boundingBox(); assert.ok(box.width <= 359, JSON.stringify(box));
     assert.ok(box.x >= 0 && box.x + box.width <= 375, JSON.stringify(box));
     await page.evaluate(() => window.selectionCM.destroy()); assert.equal(await toolbar.count(),0);
-    console.log('PASS selection toolbar foreground red, clear preserving annotation, explicit entry, Escape, narrow viewport and cleanup');
+    console.log('PASS selection toolbar preset and custom highlights, foreground red, clear preserving annotation, explicit entry, Escape, narrow viewport and cleanup');
   } finally { await browser.close(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode=1; server.close(); });

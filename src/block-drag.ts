@@ -90,6 +90,11 @@ export function indentWidthOf(text: string): number {
     return width;
 }
 
+function listContentIndent(match: RegExpExecArray): number {
+    const padding = indentWidthOf(match[3]);
+    return indentWidthOf(match[1]) + match[2].length + (padding > 0 && padding <= 4 ? padding : 1);
+}
+
 function startsBlock(line: string): boolean {
     return !line.trim() || HEADING.test(line) || LIST_ITEM.test(line) || QUOTE_LINE.test(line)
         || THEMATIC_BREAK.test(line) || FENCE_OPEN.test(line) || TABLE_LINE.test(line) || METADATA_LINE.test(line);
@@ -117,6 +122,7 @@ export function applyEdits(source: string, edits: readonly TextEdit[]): string {
 export class BlockIndex {
     readonly lines: string[];
     private readonly fenced: boolean[];
+    private readonly blocks = new Map<number, DocBlock>();
     private readonly regions: Array<{ start: number; end: number }> = [];
 
     constructor(readonly source: string) {
@@ -163,6 +169,36 @@ export class BlockIndex {
         return this.regions.find(region => line >= region.start && line <= region.end) ?? { start: line, end: line };
     }
 
+    listAnnotationAt(owner: number, item = LIST_ITEM.exec(this.lines[owner] ?? '')): { owner: number; first: number; after: number } | null {
+        if (!item) return null;
+        let first = owner + 1;
+        while (first < this.lines.length && !this.lines[first].trim()) first++;
+        const text = this.lines[first] ?? '';
+        if (this.fenced[owner] || !QUOTE_LINE.test(text) || /^[ \t]*>[ \t]*\[![^\]]+\]/.test(text)) return null;
+
+        const indent = indentWidthOf(text);
+        const ownerIndent = indentWidthOf(item[1]);
+        const contentIndent = listContentIndent(item);
+        if (indent > contentIndent + 3 || indent < ownerIndent ||
+            (indent < contentIndent && (indent !== ownerIndent || first > owner + 1))) return null;
+
+        let after = first + 1;
+        while (after < this.lines.length && QUOTE_LINE.test(this.lines[after]) &&
+            indentWidthOf(this.lines[after]) >= ownerIndent) after++;
+        return { owner, first, after };
+    }
+
+    *listAnnotations(): IterableIterator<{ owner: number; first: number; after: number }> {
+        for (let owner = 0; owner + 1 < this.lines.length; owner++) {
+            const item = LIST_ITEM.exec(this.lines[owner]);
+            if (!item) continue;
+            const annotation = this.listAnnotationAt(owner, item);
+            if (!annotation) continue;
+            yield annotation;
+            owner = annotation.after - 1;
+        }
+    }
+
     /** Nearest list item that owns an indented continuation line. */
     private ownerOf(line: number): DocBlock | null {
         if (indentWidthOf(this.lines[line]) === 0) return null;
@@ -172,7 +208,7 @@ export class BlockIndex {
             const item = LIST_ITEM.exec(this.lines[cursor]);
             if (!item) continue;
             if (indentWidthOf(item[1]) >= width) continue;
-            const block = this.listBlock(cursor, item[1]);
+            const block = this.at(cursor);
             if (block.endLine >= line) return block;
         }
         return null;
@@ -180,6 +216,15 @@ export class BlockIndex {
 
     at(line: number): DocBlock {
         const index = Math.max(0, Math.min(line, this.lines.length - 1));
+        let block = this.blocks.get(index);
+        if (!block) {
+            block = this.computeBlock(index);
+            this.blocks.set(index, block);
+        }
+        return block;
+    }
+
+    private computeBlock(index: number): DocBlock {
         const text = this.lines[index];
         const blank: DocBlock = { kind: 'other', startLine: index, endLine: index, level: 0, indent: '' };
         if (!text.trim() || METADATA_LINE.test(text)) return blank;
@@ -190,7 +235,7 @@ export class BlockIndex {
         const heading = HEADING.exec(text);
         if (heading) return this.headingBlock(index, heading[1], heading[2].length);
         const item = LIST_ITEM.exec(text);
-        if (item) return this.listBlock(index, item[1]);
+        if (item) return this.listBlock(index, item);
         if (QUOTE_LINE.test(text)) return this.quoteBlock(index);
         if (TABLE_LINE.test(text) && TABLE_DIVIDER.test(this.lines[index + 1] ?? '')) return this.tableBlock(index);
         const owner = this.ownerOf(index);
@@ -215,10 +260,14 @@ export class BlockIndex {
         return this.trimBlankTail({ kind: 'heading', startLine: start, endLine: end, level, indent });
     }
 
-    private listBlock(start: number, indent: string): DocBlock {
+    private listBlock(start: number, item: RegExpExecArray): DocBlock {
+        const indent = item[1];
         const width = indentWidthOf(indent);
-        let end = start;
-        let line = start + 1;
+        const contentIndent = listContentIndent(item);
+        const isNested = (text: string) => indentWidthOf(text) >= (LIST_ITEM.test(text) ? contentIndent : width + 1);
+        const annotation = this.listAnnotationAt(start, item);
+        let line = annotation?.after ?? start + 1;
+        let end = line - 1;
         while (line < this.lines.length) {
             const text = this.lines[line];
             if (METADATA_LINE.test(text)) break;
@@ -227,26 +276,22 @@ export class BlockIndex {
                 let next = line;
                 while (next < this.lines.length && !this.lines[next].trim()) next++;
                 if (next >= this.lines.length || METADATA_LINE.test(this.lines[next])) break;
-                if (indentWidthOf(this.lines[next]) <= width) break;
+                if (!isNested(this.lines[next])) break;
                 end = next - 1;
                 line = next;
                 continue;
             }
-            if (indentWidthOf(text) > width) { end = line; line++; continue; }
+            if (isNested(text)) { end = line; line++; continue; }
             break;
         }
         return this.trimBlankTail({ kind: 'list', startLine: start, endLine: end, level: width, indent });
     }
 
     private quoteBlock(start: number): DocBlock {
+        while (start > 0 && !this.fenced[start - 1] && QUOTE_LINE.test(this.lines[start - 1])) start--;
         let end = start;
-        for (let line = start + 1; line < this.lines.length; line++) {
-            const text = this.lines[line];
-            if (METADATA_LINE.test(text) || !text.trim()) break;
-            if (!QUOTE_LINE.test(text) && !this.fenced[line] && indentWidthOf(text) === 0) break;
-            end = line;
-        }
-        return this.trimBlankTail({ kind: 'quote', startLine: start, endLine: end, level: 0, indent: leadingWhitespace(this.lines[start]) });
+        while (end + 1 < this.lines.length && !this.fenced[end + 1] && QUOTE_LINE.test(this.lines[end + 1])) end++;
+        return { kind: 'quote', startLine: start, endLine: end, level: 0, indent: leadingWhitespace(this.lines[start]) };
     }
 
     private tableBlock(start: number): DocBlock {
@@ -326,6 +371,75 @@ export function blockAtLine(source: string, line: number): DocBlock {
     return new BlockIndex(source).at(line);
 }
 
+/** Indent a list branch across a quote or fence that interrupts its parent list. */
+export function planListIndentAfterAnnotation(index: BlockIndex, line: number): TextEdit[] | null {
+    const { lines } = index;
+    if (!LIST_ITEM.test(lines[line] ?? '')) return null;
+    const moving = index.at(line);
+    if (moving.kind !== 'list') return null;
+
+    const note = index.blockBefore(moving);
+    if (!note || (note.kind !== 'quote' && note.kind !== 'code')) return null;
+    if (note.kind === 'quote' && /^[ \t]*>[ \t]*\[![^\]]+\]/.test(lines[note.startLine])) return null;
+    if (lines.slice(note.endLine + 1, line).some(text => text.trim())) return null;
+    if (note.kind === 'code') {
+        const fence = FENCE_OPEN.exec(lines[note.startLine])?.[1];
+        const close = lines[note.endLine].trim();
+        if (!fence || note.startLine === note.endLine || !close.startsWith(fence) ||
+            Array.from(close).some(char => char !== fence[0])) return null;
+    }
+
+    const owner = index.blockBefore(note);
+    const ownerMarker = owner?.kind === 'list' && LIST_ITEM.exec(lines[owner.startLine]);
+    if (!owner || !ownerMarker || lines.slice(owner.startLine + 1, note.startLine).some(text => text.trim())) return null;
+
+    // The last list item at the current level can span several descendant items before the note.
+    const { sibling, parent } = index.neighbours(moving);
+    const container = sibling ?? parent;
+    const containerMarker = container?.kind === 'list' && LIST_ITEM.exec(lines[container.startLine]);
+    if (!container || !containerMarker || container.endLine < owner.startLine) return null;
+    const minimum = listContentIndent(containerMarker);
+    if (moving.level >= minimum) return null;
+
+    let childIndent = container.indent + ' '.repeat(minimum - container.level);
+    let foundChild = false;
+    for (let i = container.startLine + 1; i <= owner.startLine; i++) {
+        if (index.isFenced(i)) continue;
+        const marker = LIST_ITEM.exec(lines[i]);
+        if (!marker) continue;
+        const width = indentWidthOf(marker[1]);
+        if (width >= minimum && (!foundChild || width < indentWidthOf(childIndent))) {
+            childIndent = marker[1];
+            foundChild = true;
+        }
+    }
+
+    const starts = lineStarts(index.source);
+    const edits: TextEdit[] = [];
+    const prefixLines = (first: number, last: number, prefix: string) => {
+        for (let i = first; i <= last; i++) {
+            if (lines[i].trim()) edits.push({ from: starts[i], to: starts[i], insert: prefix });
+        }
+    };
+
+    const noteIndent = indentWidthOf(note.indent);
+    const ownerContentIndent = listContentIndent(ownerMarker);
+    if (noteIndent < ownerContentIndent) {
+        const ownerIndent = owner.indent + ' '.repeat(ownerContentIndent - owner.level);
+        const prefix = ownerIndent.startsWith(note.indent)
+            ? ownerIndent.slice(note.indent.length)
+            : ' '.repeat(ownerContentIndent - noteIndent);
+        prefixLines(note.startLine, note.endLine, prefix);
+    }
+
+    if (childIndent.startsWith(moving.indent)) {
+        prefixLines(line, moving.endLine, childIndent.slice(moving.indent.length));
+    } else {
+        prefixLines(line, moving.endLine, ' '.repeat(indentWidthOf(childIndent) - moving.level));
+    }
+    return edits;
+}
+
 function shiftHeadings(lines: string[], levels: number[], delta: number): string[] {
     if (!delta) return lines.slice();
     return lines.map((line, index) => {
@@ -375,8 +489,7 @@ function diffEdit(before: string, after: string): TextEdit {
  * Plans moving `moving` before/after/inside `target`.
  * Returns null for no-ops (dropping a block onto itself or its own children).
  */
-export function planBlockMove(source: string, moving: DocBlock, target: DocBlock, mode: DropMode): MovePlan | null {
-    const index = new BlockIndex(source);
+export function planBlockMove(source: string, moving: DocBlock, target: DocBlock, mode: DropMode, index = new BlockIndex(source)): MovePlan | null {
     const lines = index.lines;
     if (moving.startLine < 0 || moving.endLine >= lines.length || target.startLine < 0 || target.endLine >= lines.length) return null;
     if (moving.endLine < moving.startLine || target.endLine < target.startLine) return null;

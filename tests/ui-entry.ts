@@ -5,6 +5,29 @@ import { DraftStore } from '../src/enhancements';
 import { TFile, MarkdownView, Platform } from 'obsidian';
 import { parseMarkdownDoc, syncMarkdownDoc, writeMarkdownDoc, migrateMarkdownMetadata } from '../vendor/personal-mindmap/src/fusion/markdown';
 
+import { EditorView } from '@codemirror/view';
+import { listAnnotationExtension, separateListAnnotationText } from '../src/list-annotations';
+
+(window as any).listAnnotationTest = (source: string, readingHtml: string) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const editor = new EditorView({ doc: source, parent: host, extensions: [listAnnotationExtension] });
+    const reading = document.createElement('div');
+    reading.innerHTML = readingHtml;
+    separateListAnnotationText(reading, source, 1, source.split('\n').length - 1);
+    const result = {
+        document: editor.state.doc.toString(),
+        outside: Array.from(host.querySelectorAll('.taube-after-list-annotation'), el => el.textContent),
+        annotationLevels: Array.from(host.querySelectorAll<HTMLElement>('.taube-list-annotation'), el => el.style.getPropertyValue('--taube-list-annotation-indent')),
+        quote: reading.querySelector('blockquote')?.textContent?.trim(),
+        following: reading.querySelector('blockquote + p')?.textContent?.trim(),
+        nextItem: reading.querySelectorAll('li')[1]?.textContent,
+    };
+    editor.destroy();
+    host.remove();
+    return result;
+};
+
 const w = window as any;
 w.markdownSync={parseMarkdownDoc,syncMarkdownDoc,writeMarkdownDoc,migrateMarkdownMetadata};
 w.mapCommentChange=mapCommentChange;w.ChangeSet=ChangeSet;

@@ -10,7 +10,7 @@
  * ranges deterministically from the move plan.
  */
 import { EditorView, GutterMarker, gutter } from '@codemirror/view';
-import { RangeSetBuilder, StateEffect, type Extension, type RangeSet } from '@codemirror/state';
+import { RangeSetBuilder, StateEffect, type Extension, RangeSet } from '@codemirror/state';
 import { BlockIndex, planBlockMove, type DocBlock, type DropMode, type MovePlan } from './block-drag';
 
 export interface BlockDragOptions {
@@ -34,14 +34,16 @@ export function dispatchBlockMove(view: EditorView, plan: MovePlan): void {
 }
 
 class SnapshotCache {
-    private doc: unknown = null;
-    private index: BlockIndex | null = null;
+    private readonly indexes = new WeakMap<EditorView['state']['doc'], BlockIndex>();
+
     get(view: EditorView): BlockIndex {
-        if (this.doc !== view.state.doc || !this.index) {
-            this.doc = view.state.doc;
-            this.index = new BlockIndex(view.state.doc.toString());
+        const doc = view.state.doc;
+        let index = this.indexes.get(doc);
+        if (!index) {
+            index = new BlockIndex(doc.toString());
+            this.indexes.set(doc, index);
         }
-        return this.index;
+        return index;
     }
 }
 
@@ -56,7 +58,7 @@ class DragHandle extends GutterMarker {
     eq(other: GutterMarker): boolean {
         return other instanceof DragHandle
             && other.block.startLine === this.block.startLine
-            && other.block.endLine === this.block.endLine;
+            && other.block.kind === this.block.kind;
     }
 
     toDOM(): HTMLElement {
@@ -77,85 +79,124 @@ class DragHandle extends GutterMarker {
 
 function buildMarkers(view: EditorView, options: BlockDragOptions, cache: SnapshotCache): RangeSet<GutterMarker> {
     const builder = new RangeSetBuilder<GutterMarker>();
-    if (!options.isEnabled(view)) return builder.finish();
     const index = cache.get(view);
     const doc = view.state.doc;
-    let lineNumber = doc.lineAt(view.visibleRanges[0]?.from ?? 0).number;
-    const lastLine = doc.lineAt(view.visibleRanges[view.visibleRanges.length - 1]?.to ?? doc.length).number;
-    while (lineNumber <= lastLine && lineNumber <= doc.lines) {
-        const block = index.at(lineNumber - 1);
-        if (block.startLine === lineNumber - 1 && block.kind !== 'other') {
-            const from = doc.line(lineNumber).from;
-            builder.add(from, from, new DragHandle(view, block, options, cache));
+    let nextLine = 1;
+    for (const range of view.visibleRanges) {
+        let line = Math.max(nextLine, doc.lineAt(range.from).number);
+        const last = doc.lineAt(range.to).number;
+        while (line <= last) {
+            const block = index.at(line - 1);
+            if (block.startLine === line - 1 && block.kind !== 'other') {
+                const from = doc.line(line).from;
+                builder.add(from, from, new DragHandle(view, block, options, cache));
+            }
+            line = block.kind === 'code' || block.kind === 'table' ? Math.max(line + 1, block.endLine + 2) : line + 1;
         }
-        lineNumber = block.kind === 'code' || block.kind === 'table' ? Math.max(lineNumber + 1, block.endLine + 2) : lineNumber + 1;
+        nextLine = line;
     }
     return builder.finish();
 }
 
-interface DragSession {
-    view: EditorView;
+interface DropTarget {
     block: DocBlock;
-    indicator: HTMLElement;
-    target: { block: DocBlock; mode: DropMode } | null;
-    pointerId: number;
+    mode: DropMode;
+    line: number;
 }
 
 function startDrag(view: EditorView, block: DocBlock, event: PointerEvent, options: BlockDragOptions, cache: SnapshotCache): void {
-    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    if ((event.pointerType === 'mouse' && event.button !== 0) || !event.isPrimary || view.composing) return;
+    const owner = view.dom.ownerDocument;
+    const windowRef = owner.defaultView;
+    if (!windowRef || view.dom.classList.contains('mt-drag-active')) return;
+    const win = windowRef;
     event.preventDefault();
     event.stopPropagation();
-    if (view.composing) return;
 
+    const doc = view.state.doc;
+    const index = cache.get(view);
+    const scroller = view.scrollDOM;
     const indicator = createDiv();
     indicator.className = 'mt-drop-indicator';
     indicator.hidden = true;
     view.dom.appendChild(indicator);
     view.dom.classList.add('mt-drag-active');
-    document.body.classList.add('mt-drag-cursor');
+    owner.body.classList.add('mt-drag-cursor');
 
-    const session: DragSession = { view, block, indicator, target: null, pointerId: event.pointerId };
     let pointerY = event.clientY;
-    let frame = 0;
+    let moved = false;
+    let frame: number | null = null;
+    let previousTime = 0;
+    const matches = (pointer: PointerEvent) => pointer.pointerId === event.pointerId;
+    const track = (pointer: PointerEvent) => {
+        pointerY = pointer.clientY;
+        moved ||= Math.hypot(pointer.clientX - event.clientX, pointerY - event.clientY) >= 3;
+    };
+    const valid = () => view.dom.isConnected && view.state.doc === doc;
 
-    const update = () => {
-        frame = 0;
-        const target = resolveTarget(view, block, pointerY, cache);
-        session.target = target;
-        if (!target) {
-            indicator.hidden = true;
-            return;
+    const update = (time: number) => {
+        frame = null;
+        if (!valid()) { finish(false); return; }
+        const bounds = scroller.getBoundingClientRect();
+        const documentTop = view.documentTop;
+        const target = resolveTarget(view, block, pointerY, index, documentTop);
+        if (target) positionIndicator(view, indicator, target, documentTop, bounds);
+        else indicator.hidden = true;
+
+        const edge = Math.min(50, bounds.height / 3);
+        const strength = edge > 0 ? Math.max(-1, Math.min(1,
+            pointerY < bounds.top + edge ? (pointerY - bounds.top - edge) / edge :
+                pointerY > bounds.bottom - edge ? (pointerY - bounds.bottom + edge) / edge : 0)) : 0;
+        const elapsed = previousTime ? Math.min(32, time - previousTime) : 16;
+        previousTime = time;
+        if (strength) {
+            const current = scroller.scrollTop;
+            const delta = Math.sign(strength) * Math.max(1, Math.round(Math.abs(strength) * elapsed * 1.25));
+            scroller.scrollTop = current + delta;
+            if (scroller.scrollTop !== current) schedule();
         }
-        positionIndicator(view, indicator, target);
-        autoscroll(view, pointerY);
     };
 
-    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(update); };
-
+    const schedule = () => {
+        if (moved && frame === null) frame = win.requestAnimationFrame(update);
+    };
     const pointerMove = (moveEvent: PointerEvent) => {
-        if (moveEvent.pointerId !== session.pointerId) return;
-        pointerY = moveEvent.clientY;
+        if (!matches(moveEvent)) return;
+        track(moveEvent);
         moveEvent.preventDefault();
         schedule();
     };
+    const pointerUp = (upEvent: PointerEvent) => {
+        if (!matches(upEvent)) return;
+        track(upEvent);
+        upEvent.preventDefault();
+        finish(moved);
+    };
+    const pointerCancel = (cancelEvent: PointerEvent) => {
+        if (matches(cancelEvent)) finish(false);
+    };
+    const keyDown = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key !== 'Escape') return;
+        keyEvent.preventDefault();
+        finish(false);
+    };
+    const blur = () => finish(false);
 
-    const finish = (commit: boolean) => {
-        window.removeEventListener('pointermove', pointerMove, true);
-        window.removeEventListener('pointerup', pointerUp, true);
-        window.removeEventListener('pointercancel', pointerCancel, true);
-        window.removeEventListener('keydown', keyDown, true);
-        if (frame) cancelAnimationFrame(frame);
+    function finish(commit: boolean) {
+        win.removeEventListener('pointermove', pointerMove, true);
+        win.removeEventListener('pointerup', pointerUp, true);
+        win.removeEventListener('pointercancel', pointerCancel, true);
+        win.removeEventListener('keydown', keyDown, true);
+        win.removeEventListener('blur', blur);
+        scroller.removeEventListener('scroll', schedule);
+        if (frame !== null) win.cancelAnimationFrame(frame);
         indicator.remove();
         view.dom.classList.remove('mt-drag-active');
-        document.body.classList.remove('mt-drag-cursor');
-        if (!commit) return;
-        // Recompute from the last pointer position: the final move may not have
-        // reached the next animation frame before the pointer was released.
-        const target = resolveTarget(view, block, pointerY, cache);
+        owner.body.classList.remove('mt-drag-cursor');
+        if (!commit || !valid()) return;
+        const target = resolveTarget(view, block, pointerY, index, view.documentTop);
         if (!target) return;
-        const index = cache.get(view);
-        const moving = index.at(block.startLine);
-        const plan = planBlockMove(view.state.doc.toString(), moving, index.at(target.block.startLine), target.mode);
+        const plan = planBlockMove(index.source, block, target.block, target.mode, index);
         if (!plan) {
             options.onMessage?.('新的位置与当前位置相同。', view);
             return;
@@ -163,73 +204,79 @@ function startDrag(view: EditorView, block: DocBlock, event: PointerEvent, optio
         dispatchBlockMove(view, plan);
         options.onMove(plan, view);
         view.focus();
-    };
+    }
 
-    const pointerUp = (upEvent: PointerEvent) => {
-        if (upEvent.pointerId !== session.pointerId) return;
-        upEvent.preventDefault();
-        finish(true);
-    };
-    const pointerCancel = (cancelEvent: PointerEvent) => {
-        if (cancelEvent.pointerId !== session.pointerId) return;
-        finish(false);
-    };
-    const keyDown = (keyEvent: KeyboardEvent) => {
-        if (keyEvent.key !== 'Escape') return;
-        keyEvent.preventDefault();
-        finish(false);
-    };
-
-    window.addEventListener('pointermove', pointerMove, true);
-    window.addEventListener('pointerup', pointerUp, true);
-    window.addEventListener('pointercancel', pointerCancel, true);
-    window.addEventListener('keydown', keyDown, true);
-    update();
+    win.addEventListener('pointermove', pointerMove, true);
+    win.addEventListener('pointerup', pointerUp, true);
+    win.addEventListener('pointercancel', pointerCancel, true);
+    win.addEventListener('keydown', keyDown, true);
+    win.addEventListener('blur', blur);
+    scroller.addEventListener('scroll', schedule, { passive: true });
 }
 
-function resolveTarget(view: EditorView, block: DocBlock, y: number, cache: SnapshotCache): { block: DocBlock; mode: DropMode } | null {
-    const doc = view.state.doc;
-    // Resolve line and ratio from line-block geometry. posAtCoords needs the pointer
-    // inside the content box, and coordsAtPos reports padding differently across
-    // platforms, which made a top-edge drop unreliable.
-    const lineNumber = doc.lineAt(view.lineBlockAtHeight(y - view.documentTop).from).number;
-    const target = cache.get(view).at(lineNumber - 1);
-    if (target.kind === 'other') return null;
-    if (target.startLine >= block.startLine && target.startLine <= block.endLine) return null;
-    const info = view.lineBlockAt(doc.line(lineNumber).from);
-    const top = view.documentTop + info.top;
-    const height = Math.max(6, info.height);
-    const ratio = (y - top) / height;
-    let mode: DropMode = ratio < 0.32 ? 'before' : ratio > 0.68 ? 'after' : 'child';
-    if (mode === 'child' && target.kind !== 'heading' && target.kind !== 'list') mode = ratio < 0.5 ? 'before' : 'after';
-    return { block: target, mode };
+function resolveTarget(view: EditorView, moving: DocBlock, y: number, index: BlockIndex, top: number): DropTarget | null {
+    const height = y - top;
+    const hit = view.lineBlockAtHeight(height);
+    const line = view.state.doc.lineAt(hit.from).number - 1;
+    if (line >= moving.startLine && line <= moving.endLine) return null;
+    const block = index.at(line);
+    const ratio = (height - hit.top) / Math.max(6, hit.height);
+    if (block.kind !== 'other') {
+        if (block.startLine >= moving.startLine && block.startLine <= moving.endLine) return null;
+        const canNest = block.kind === 'heading' || block.kind === 'list';
+        const mode = canNest && ratio >= 0.32 && ratio <= 0.68 ? 'child' :
+            ratio < (canNest ? 0.32 : 0.5) ? 'before' : 'after';
+        return { block, mode, line };
+    }
+    if (index.lines[line].trim()) return null;
+
+    // Snap an empty line to the closest block boundary on either side.
+    const directions = ratio <= 0.5 ? [-1, 1] : [1, -1];
+    for (let distance = 1; distance <= 3; distance++) {
+        for (const direction of directions) {
+            const near = line + distance * direction;
+            if (near < 0 || near >= index.lines.length || (near >= moving.startLine && near <= moving.endLine)) continue;
+            const adjacent = index.at(near);
+            if (adjacent.kind !== 'other' && (adjacent.startLine < moving.startLine || adjacent.startLine > moving.endLine)) {
+                return { block: adjacent, mode: direction < 0 ? 'after' : 'before', line: near };
+            }
+        }
+    }
+    return null;
 }
 
-function positionIndicator(view: EditorView, indicator: HTMLElement, target: { block: DocBlock; mode: DropMode }): void {
-    const doc = view.state.doc;
+function positionIndicator(view: EditorView, indicator: HTMLElement, target: DropTarget, top: number, bounds: DOMRect): void {
+    const child = target.mode === 'child';
+    const line = child ? target.line : target.mode === 'before' ? target.block.startLine : target.block.endLine;
+    const from = view.state.doc.line(line + 1).from;
+    const geometry = view.lineBlockAt(from);
     const host = view.dom.getBoundingClientRect();
-    const startLine = doc.line(target.block.startLine + 1);
-    const endLine = doc.line(Math.min(doc.lines, target.block.endLine + 1));
-    const coords = view.coordsAtPos(target.mode === 'before' ? startLine.from : endLine.to);
-    if (!coords) { indicator.hidden = true; return; }
-    const textStart = view.coordsAtPos(startLine.from);
-    indicator.hidden = false;
-    indicator.className = `mt-drop-indicator mt-drop-${target.mode}`;
-    indicator.style.top = `${(target.mode === 'before' ? coords.top : coords.bottom) - host.top}px`;
-    indicator.style.left = target.mode === 'child' ? `${Math.max(0, (textStart?.left ?? host.left) - host.left + 18)}px` : '0px';
-}
-
-function autoscroll(view: EditorView, y: number): void {
-    const scroller = view.scrollDOM;
-    const bounds = scroller.getBoundingClientRect();
-    if (y < bounds.top + 40) scroller.scrollTop -= 16;
-    else if (y > bounds.bottom - 40) scroller.scrollTop += 16;
+    const edge = top + (target.mode === 'after' ? geometry.bottom : geometry.top);
+    const markerTop = Math.max(bounds.top, Math.min(bounds.bottom - (child ? 22 : 2), edge));
+    const left = child ? Math.max(0, (view.coordsAtPos(from)?.left ?? host.left) - host.left + 18) : 0;
+    const className = 'mt-drop-indicator mt-drop-' + target.mode;
+    const topStyle = markerTop - host.top + 'px';
+    const leftStyle = left + 'px';
+    if (indicator.className !== className) indicator.className = className;
+    if (indicator.style.top !== topStyle) indicator.style.top = topStyle;
+    if (indicator.style.left !== leftStyle) indicator.style.left = leftStyle;
+    if (indicator.hidden) indicator.hidden = false;
 }
 
 export function blockDragExtension(options: BlockDragOptions): Extension {
     const cache = new SnapshotCache();
+    const markers = new WeakMap<EditorView, { index: BlockIndex; ranges: string; set: RangeSet<GutterMarker> }>();
     return gutter({
         class: 'mt-drag-gutter',
-        markers: view => buildMarkers(view, options, cache),
+        markers(view) {
+            if (!options.isEnabled(view)) return RangeSet.empty;
+            const index = cache.get(view);
+            const ranges = view.visibleRanges.map(range => range.from + ':' + range.to).join(',');
+            const cached = markers.get(view);
+            if (cached?.index === index && cached.ranges === ranges) return cached.set;
+            const set = buildMarkers(view, options, cache);
+            markers.set(view, { index, ranges, set });
+            return set;
+        },
     });
 }
