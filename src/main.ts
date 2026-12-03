@@ -18,6 +18,7 @@ import type { Text as EditorText } from "@codemirror/state";
 import { generateBinaryHash, generateHash } from "./hash";
 import { ANNOTATION_COLOR_PRESETS, DEFAULT_ANNOTATION_COLOR, DEFAULT_FONT_COLOR, annotationColorLabel, markPresentation } from './selection-tools';
 import { addFontColorPicker } from './font-color-picker';
+import { captureScrollTop, restoreScrollTop, type ScrollScroller } from './editor-viewport';
 import { migrateLegacyData } from './legacy-data';
 import { BlockIndex, mapPlanRange, planBlockMove, type MovePlan } from './block-drag';
 import { blockDragExtension, blockMoveEffect, dispatchBlockMove } from './drag-handles';
@@ -750,14 +751,17 @@ class SideNoteView extends ItemView {
     public renderComments() { this.renderView(); }
 
     public async jumpToComment(comment: Comment) {
-        // ... (保持不变) ...
-        let targetLeaf: WorkspaceLeaf | null = null;
-       this.app.workspace.iterateAllLeaves((leaf: WorkspaceLeaf) => {
-           if (leaf.view instanceof MarkdownView && leaf.view.file?.path === comment.filePath) {
-               targetLeaf = leaf;
-               return false;
-           }
-       });
+        // The same note can be open in several tabs. Jumping into a hidden copy
+        // would show the reader that tab at its own scroll position (often the
+        // top of the note), so the active or a visible editor always wins.
+        const matches: WorkspaceLeaf[] = [];
+        this.app.workspace.iterateAllLeaves((leaf: WorkspaceLeaf) => {
+            if (leaf.view instanceof MarkdownView && leaf.view.file?.path === comment.filePath) matches.push(leaf);
+        });
+        const isVisibleLeaf = (leaf: WorkspaceLeaf) =>
+            leaf.view instanceof MarkdownView && leaf.view.containerEl.clientWidth > 0 && leaf.view.containerEl.clientHeight > 0;
+        const focusedLeaf = matches.find(leaf => leaf.view.containerEl.contains(document.activeElement));
+        let targetLeaf: WorkspaceLeaf | null = focusedLeaf ?? matches.find(isVisibleLeaf) ?? matches[0] ?? null;
 
        if (!targetLeaf) {
            const file = this.app.vault.getAbstractFileByPath(comment.filePath);
@@ -873,6 +877,9 @@ class CommentModal {
     private cleanupViewport: (() => void) | null = null;
     private savedSuccessfully = false;
     private wroteDraft = false;
+    /** Where the reader was in the note when this modal opened. */
+    private scrollSnapshot: number | null = null;
+    private scrollRestoreTimers: number[] = [];
 
     constructor(app: App, plugin: SideNote, options: {
         comment?: Comment,
@@ -957,6 +964,8 @@ class CommentModal {
         CommentModal.activeModal = this;
         sideNoteWindow[ACTIVE_COMMENT_MODAL_KEY] = this;
         this.previousFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        this.scrollSnapshot = this.plugin.captureEditorScroll(this.filePath);
+        this.clearScrollRestoreTimers();
 
         // 创建浮动容器，直接挂到 document.body，无任何遮罩
         const floating = document.body.createDiv('sidenote-modal-floating');
@@ -1241,7 +1250,29 @@ class CommentModal {
             delete sideNoteWindow[ACTIVE_COMMENT_MODAL_KEY];
         }
         this.plugin.hideSelectionToolbars();
-        if (previousFocus?.isConnected) window.requestAnimationFrame(() => previousFocus.focus());
+        this.scheduleReaderScrollRestore();
+        if (previousFocus?.isConnected) window.requestAnimationFrame(() => previousFocus.focus({ preventScroll: true }));
+    }
+
+    /**
+     * Editing an annotation must not cost the reader their place in the note.
+     * The refresh that follows a save can collapse the editor back to the first
+     * line, so the captured position is re-applied at the points where the
+     * plugin's own asynchronous refreshes land.
+     */
+    private scheduleReaderScrollRestore() {
+        if (this.scrollSnapshot === null || this.scrollSnapshot <= 0) return;
+        const restore = () => { this.plugin.restoreEditorScroll(this.filePath, this.scrollSnapshot); };
+        restore();
+        for (const delay of [120, 400, 900]) {
+            const timer = window.setTimeout(restore, delay);
+            this.scrollRestoreTimers.push(timer);
+        }
+    }
+
+    private clearScrollRestoreTimers() {
+        for (const timer of this.scrollRestoreTimers) window.clearTimeout(timer);
+        this.scrollRestoreTimers = [];
     }
 
     private makeDraggable(el: HTMLElement, handle: HTMLElement) {
@@ -1900,6 +1931,8 @@ export default class SideNote extends MindmapPluginBase {
     private renameRetryTimer: number | null = null;
     private isSaving: boolean = false;
     private editorViews: Set<EditorView> = new Set();
+    /** Last non-zero scroll position per note, so a modal edit can return the reader there. */
+    private readonly lastEditorScroll: Map<string, number> = new Map();
     private readonly markdownToolbars: Map<MarkdownView, () => void> = new Map();
     private renderedTableHighlightTimers: number[] = [];
     private selectionToolbarObserver: MutationObserver | null = null;
@@ -4305,6 +4338,47 @@ export default class SideNote extends MindmapPluginBase {
         this.scheduleRenderedTableHighlights();
     }
 
+    /**
+     * The scroll container of the editor showing a note. Duplicate tabs exist in
+     * real vaults, so a visible editor always wins over a hidden one.
+     */
+    public editorScrollerForFile(filePath: string): ScrollScroller | null {
+        let fallback: EditorView | null = null;
+        for (const view of this.editorViews) {
+            if (this.getFilePathForEditorView(view) !== filePath) continue;
+            if (view.dom.isConnected && view.dom.clientWidth > 0) return view.scrollDOM;
+            fallback ??= view;
+        }
+        if (fallback) return fallback.scrollDOM;
+        const leaf = this.app.workspace.getLeavesOfType('markdown')
+            .find(item => item.view instanceof MarkdownView && item.view.file?.path === filePath);
+        const cm = leaf?.view instanceof MarkdownView ? (leaf.view.editor as EditorWithCodeMirror).cm : undefined;
+        return cm?.scrollDOM ?? null;
+    }
+
+    /** Remember the last readable position of a note while its editor scrolls. */
+    public rememberEditorScroll(filePath: string, top: number): void {
+        if (!filePath || !Number.isFinite(top) || top <= 0) return;
+        this.lastEditorScroll.set(filePath, top);
+    }
+
+    /** Remember where the reader was before a modal opens over the note. */
+    public captureEditorScroll(filePath: string): number | null {
+        if (!filePath) return null;
+        const current = captureScrollTop(this.editorScrollerForFile(filePath));
+        if (current !== null) {
+            this.lastEditorScroll.set(filePath, current);
+            return current;
+        }
+        return this.lastEditorScroll.get(filePath) ?? null;
+    }
+
+    /** Return the reader to that position when something collapsed the view to the top. */
+    public restoreEditorScroll(filePath: string, top: number | null): boolean {
+        if (!filePath) return false;
+        return restoreScrollTop(this.editorScrollerForFile(filePath), top);
+    }
+
     refreshEditorDecorations() {
         this.refreshMarkdownTextMarks?.();
         this.editorViews.forEach((view) => {
@@ -4736,12 +4810,18 @@ export default class SideNote extends MindmapPluginBase {
                 this.decorations = this.buildDecorations(view);
                 this.scheduleTableHighlights();
                 this.view.dom.addEventListener('click', this.handleClick);
+                this.view.scrollDOM.addEventListener('scroll', this.handleScroll, { passive: true });
             }
             destroy() { 
                 if (this.tableHighlightFrame) window.cancelAnimationFrame(this.tableHighlightFrame);
                 plugin.editorViews.delete(this.view);
                 this.view.dom.removeEventListener('click', this.handleClick);
+                this.view.scrollDOM.removeEventListener('scroll', this.handleScroll);
             }
+            private readonly handleScroll = () => {
+                const filePath = plugin.getFilePathForEditorView(this.view);
+                if (filePath) plugin.rememberEditorScroll(filePath, this.view.scrollDOM.scrollTop);
+            };
             private scheduleTableHighlights() {
                 if (this.tableHighlightFrame) return;
                 this.tableHighlightFrame = window.requestAnimationFrame(() => {
