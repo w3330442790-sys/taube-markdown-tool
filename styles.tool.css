@@ -933,7 +933,7 @@ button.sidenote-menu-button {
     height: 22px;
     border-radius: 50%;
     cursor: pointer;
-    background-color: var(--circle-swatch, var(--circle-color));
+    background-color: var(--circle-color);
     border: 1.5px solid rgba(0, 0, 0, 0.08);
     transition: transform var(--sc-duration-normal) var(--sc-ease-spring),
                 box-shadow var(--sc-duration-normal) var(--sc-ease-out);
@@ -950,7 +950,7 @@ button.sidenote-menu-button {
 }
 
 button.sidenote-color-circle:not(.custom-color) {
-    background-color: var(--circle-swatch, var(--circle-color));
+    background-color: var(--circle-color);
 }
 
 .theme-dark .sidenote-color-circle {
@@ -1961,4 +1961,109 @@ body.mt-drag-cursor * { cursor: grabbing !important; }
 
 .markdown-source-view.mod-cm6.is-live-preview .HyperMD-quote.taube-after-list-annotation::before {
     content: none;
+}
+
+
+/* The font color menu is separate from the annotation marker swatches. */
+.sidenote-font-picker[hidden], .sidenote-modal-colors[hidden] {
+    display: none;
+}
+.sidenote-font-picker > summary {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    list-style: none;
+    cursor: pointer;
+    white-space: nowrap;
+    padding: 5px 7px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-normal);
+    font-size: var(--font-ui-small, 12px);
+}
+.sidenote-font-picker > summary::-webkit-details-marker {
+    display: none;
+}
+.sidenote-font-picker > summary::before {
+    content: 'A';
+    display: inline-block;
+    font-weight: 700;
+    border-bottom: 3px solid var(--sidenote-font-sample, #dc2626);
+}
+.sidenote-font-picker-compact > summary {
+    justify-content: center;
+    width: 40px;
+    padding: 6px 0;
+}
+.sidenote-font-picker-compact > summary::before {
+    margin-right: 1px;
+}
+.sidenote-font-caret {
+    font-size: 10px;
+    line-height: 1;
+    opacity: .75;
+}
+.sidenote-font-picker > summary:hover, .sidenote-font-picker[open] > summary {
+    background: var(--background-modifier-hover);
+}
+.sidenote-font-palette {
+    box-sizing: border-box;
+    width: min(266px, calc(100vw - 32px));
+    max-height: min(275px, 45vh);
+    overflow: auto;
+    padding: 8px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    background: var(--background-primary);
+    box-shadow: var(--sc-shadow-lg);
+}
+.sidenote-selection-toolbar:has(.sidenote-font-picker[open]) {
+    overflow: visible;
+}
+.sidenote-selection-toolbar .sidenote-font-palette {
+    position: absolute;
+    inset-inline-start: 4px;
+    bottom: calc(100% + 4px);
+}
+.sidenote-selection-toolbar.sidenote-toolbar-bottom .sidenote-font-palette {
+    top: calc(100% + 4px);
+    bottom: auto;
+}
+.sidenote-font-palette-title {
+    padding: 3px 4px;
+    font-size: var(--font-ui-small, 12px);
+    color: var(--text-muted);
+    background: var(--background-secondary);
+}
+.sidenote-font-swatch-grid {
+    display: grid;
+    grid-template-columns: repeat(10, minmax(0, 1fr));
+    gap: 3px;
+    padding: 5px 0;
+}
+.sidenote-font-swatch-grid .sidenote-font-swatch {
+    box-sizing: border-box;
+    height: auto;
+    aspect-ratio: 1;
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+    border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+    border-radius: 2px;
+    background: var(--sidenote-font-swatch);
+    box-shadow: none;
+}
+.sidenote-font-swatch-grid .sidenote-font-swatch:hover,
+.sidenote-font-swatch-grid .sidenote-font-swatch:focus-visible,
+.sidenote-font-swatch-grid .sidenote-font-swatch[aria-pressed="true"] {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: 0;
+}
+.sidenote-font-custom {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--font-ui-small, 12px);
 }

@@ -16,7 +16,8 @@ import { EditorView, Decoration, DecorationSet, ViewPlugin, ViewUpdate, hoverToo
 import { RangeSetBuilder, SelectionRange, StateEffect } from "@codemirror/state";
 import type { Text as EditorText } from "@codemirror/state";
 import { generateBinaryHash, generateHash } from "./hash";
-import { ANNOTATION_COLOR_PRESETS, DEFAULT_ANNOTATION_COLOR, markPresentation } from './selection-tools';
+import { ANNOTATION_COLOR_PRESETS, DEFAULT_ANNOTATION_COLOR, DEFAULT_FONT_COLOR, annotationColorLabel, markPresentation } from './selection-tools';
+import { addFontColorPicker } from './font-color-picker';
 import { migrateLegacyData } from './legacy-data';
 import { BlockIndex, mapPlanRange, planBlockMove, type MovePlan } from './block-drag';
 import { blockDragExtension, blockMoveEffect, dispatchBlockMove } from './drag-handles';
@@ -434,7 +435,7 @@ class SideNoteView extends ItemView {
         values.add(this.plugin.toolSettings.highlightColor.toLowerCase());
         this.plugin.commentManager.getCommentsForFile(this.file?.path || '').forEach(c => values.add((c.color || this.plugin.toolSettings.highlightColor).toLowerCase()));
         if (filter.color) values.add(filter.color.toLowerCase());
-        values.forEach(value => colors.createEl('option', { value, text: ANNOTATION_COLOR_PRESETS.find(c => c.value === value)?.name || (value === '#ffc800' ? '默认黄色 #ffc800' : value) }));
+        values.forEach(value => colors.createEl('option', { value, text: annotationColorLabel(value) }));
         colors.value = filter.color || '';
         colors.onchange = () => apply({ ...filter, color: colors.value });
         const orphans = controls.createEl('button', { text: `定位异常 ${this.plugin.commentManager.getCommentsForFile(this.file?.path || '').filter(c => c.isOrphaned).length}` });
@@ -998,6 +999,9 @@ class CommentModal {
         const markTypesEl = floating.createDiv('sidenote-modal-mark-types');
         markTypesEl.createSpan({ cls: 'sidenote-modal-mark-label', text: '标记样式' });
         const markButtons = new Map<CommentMarkType, HTMLButtonElement>();
+        let markerColor = this.markType === 'text-color' ? this.plugin.toolSettings.highlightColor : this.colorInput;
+        let fontColor = this.markType === 'text-color' ? this.colorInput : DEFAULT_FONT_COLOR;
+        let updateColorControls: (() => void) | undefined;
         const updateMarkButtons = () => {
             markButtons.forEach((button, value) => {
                 const active = value === this.markType;
@@ -1014,8 +1018,12 @@ class CommentModal {
             setIcon(button, option.icon);
             button.createSpan({ text: option.label });
             button.onclick = () => {
+                if (this.markType === 'text-color') fontColor = this.colorInput;
+                else markerColor = this.colorInput;
                 this.markType = option.value;
+                this.colorInput = this.markType === 'text-color' ? fontColor : markerColor;
                 updateMarkButtons();
+                updateColorControls?.();
                 this.persistDraft();
             };
             button.onkeydown = (event: KeyboardEvent) => {
@@ -1086,7 +1094,6 @@ class CommentModal {
             circle.type = 'button';
             circle.className = 'sidenote-color-circle';
             circle.style.setProperty('--circle-color', color.value);
-            circle.style.setProperty('--circle-swatch', color.swatch);
             circle.title = color.name;
             circle.setAttribute('aria-label', color.name);
             circle.setAttribute('aria-pressed', 'false');
@@ -1125,6 +1132,19 @@ class CommentModal {
         customColorWrapper.appendChild(colorPicker);
         colorsWrapper.appendChild(customColorWrapper);
         if (!activeCircle) updateActiveCircle(customColorWrapper);
+        const fontPicker = addFontColorPicker(actionBar, fontColor, updateColor);
+        updateColorControls = () => {
+            const usesFontColor = this.markType === 'text-color';
+            colorsWrapper.hidden = usesFontColor;
+            fontPicker.picker.hidden = !usesFontColor;
+            if (usesFontColor) fontPicker.setColor(this.colorInput);
+            else {
+                fontPicker.picker.open = false;
+                colorPicker.value = this.colorInput;
+                updateCustomColor();
+            }
+        };
+        updateColorControls();
 
         const actionsWrapper = actionBar.createDiv('sidenote-modal-actions');
         actionsWrapper.createSpan({ cls: 'sidenote-modal-hint', text: Platform.isMacOS ? '⌘↵' : 'Ctrl↵' });
@@ -4440,7 +4460,8 @@ export default class SideNote extends MindmapPluginBase {
                         button.setAttribute('aria-pressed', active ? 'true' : 'false');
                     });
 
-                const activeColor = existingComment?.color || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
+                const activeColor = (activeMarkType === 'text-color' ? undefined : existingComment?.color)
+                    || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
                 const toolbarColorPicker = this.toolbar.querySelector<HTMLInputElement>('.sidenote-toolbar-color-picker');
                 if (toolbarColorPicker && /^#[0-9a-f]{6}$/i.test(activeColor)) toolbarColorPicker.value = activeColor;
                 const colorCircles = Array.from(this.toolbar.querySelectorAll<HTMLElement>('.sidenote-color-circle'));
@@ -4520,7 +4541,7 @@ export default class SideNote extends MindmapPluginBase {
                     btn.setAttribute('aria-pressed', 'false');
                     setIcon(btn, iconName);
                     btn.onclick = async () => {
-                        const color = markType === 'text-color' ? '#dc2626' : (this.toolbar?.querySelector('.sidenote-toolbar-color-picker') as HTMLInputElement)?.value || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
+                        const color = markType === 'text-color' ? DEFAULT_FONT_COLOR : (this.toolbar?.querySelector('.sidenote-toolbar-color-picker') as HTMLInputElement)?.value || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
                         await plugin.handleAddCommentFromEditorView(this.view, markType, color, skipModal);
                     };
                     return btn;
@@ -4538,6 +4559,8 @@ export default class SideNote extends MindmapPluginBase {
                 const clearBtn = createBtn('eraser', '清除所选标记（保留批注）', 'none', true);
 
                 this.toolbar.appendChild(redBtn);
+                addFontColorPicker(this.toolbar, DEFAULT_FONT_COLOR, color =>
+                    plugin.handleAddCommentFromEditorView(this.view, 'text-color', color, true), { compact: true });
                 this.toolbar.appendChild(boldBtn);
                 this.toolbar.appendChild(highlighterBtn);
                 this.toolbar.appendChild(underlineBtn);
@@ -4578,7 +4601,6 @@ export default class SideNote extends MindmapPluginBase {
                     circle.type = 'button';
                     circle.className = 'sidenote-color-circle';
                     circle.style.setProperty('--circle-color', color.value);
-                    circle.style.setProperty('--circle-swatch', color.swatch);
                     circle.title = color.name;
                     circle.setAttribute('aria-label', circle.title);
                     circle.setAttribute('aria-pressed', 'false');

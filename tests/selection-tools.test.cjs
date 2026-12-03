@@ -56,12 +56,19 @@ test('Word export uses foreground color without introducing background shading',
   assert.deepEqual(legacy.shading, { fill: 'FFC800' });
 });
 
-test('Office-inspired presets keep solid ink distinct from the light color swatch', () => {
-  assert.ok(Array.isArray(tools.ANNOTATION_COLOR_PRESETS));
-  const red = tools.ANNOTATION_COLOR_PRESETS.find(preset => preset.name === '浅红');
-  const blue = tools.ANNOTATION_COLOR_PRESETS.find(preset => preset.name === '浅蓝');
-  assert.deepEqual(red, { name: '浅红', value: '#c0504d', swatch: '#f2dcdb' });
-  assert.deepEqual(blue, { name: '浅蓝', value: '#4f81bd', swatch: '#dce6f1' });
-  assert.match(tools.markPresentation({ ...comment, color: red.value }, .2).style,
-    /--sidenote-highlight-color: rgba\(192, 80, 77, 0.2\)/);
+test('original marker presets are independent from the Office-style font colors', () => {
+  assert.deepEqual(tools.ANNOTATION_COLOR_PRESETS.map(p => p.value),
+    ['#dc2626', '#8b5cf6', '#ec4899', '#3b82f6', '#10b981', '#f59e0b']);
+  assert.equal(tools.DEFAULT_ANNOTATION_COLOR, '#ffc800');
+  assert.equal(tools.DEFAULT_FONT_COLOR, '#dc2626');
+  assert.match(tools.markPresentation({ ...comment, color: '#c0504d' }, .2).style,
+    /--sidenote-highlight-color: rgba\(192, 80, 77, 0\.2\)/);
+});
+test('annotation color labels cover presets, the default and 2.5.23 light marks', () => {
+  assert.equal(tools.annotationColorLabel('#dc2626'), '红色');
+  assert.equal(tools.annotationColorLabel('#10B981'), '绿色');
+  assert.equal(tools.annotationColorLabel('#ffc800'), '默认黄色');
+  assert.equal(tools.annotationColorLabel('#c0504d'), '浅红（既有标记）');
+  assert.equal(tools.annotationColorLabel('#4f81bd'), '浅蓝（既有标记）');
+  assert.equal(tools.annotationColorLabel('#123456'), '#123456');
 });

@@ -32,7 +32,8 @@ const server = http.createServer((req, res) => {
       assert.equal(await underline.getAttribute('aria-pressed'), 'true');
 
       await textColor.click();
-      await modal.getByLabel('选择自定义颜色', { exact: true }).fill('#2468ac');
+      await modal.getByLabel('文字颜色色板', { exact: true }).click();
+      await modal.getByLabel('选择自定义文字颜色', { exact: true }).fill('#2468ac');
       assert.equal(await textColor.getAttribute('aria-pressed'), 'true');
       assert.equal(await underline.getAttribute('aria-pressed'), 'false');
       await modal.getByRole('button', { name: '保存', exact: true }).click();
