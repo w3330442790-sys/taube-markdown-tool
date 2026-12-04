@@ -5,7 +5,7 @@ import type { Look, MindDoc, Range, Topic } from "../../src/core/types";
 import { measure, type Metrics } from "./measure";
 import { t } from "./i18n";
 import type { TopicTextMarks } from '../../src/fusion/text-marks';
-import { markedTopicText } from './rich';
+import { topicDisplayText } from './rich';
 
 export interface Scene {
   palette: Palette;
@@ -33,7 +33,7 @@ export function buildScene(doc: MindDoc, dark: boolean, settings:{fontScale?:num
     topics.set(tp.id, tp);
     const st = styles.get(tp.id)!;
     const placeholder = t("emptyText");
-    const text = markedTopicText(tp.text, textMarks?.get(tp.id));
+    const text = topicDisplayText(tp, textMarks?.get(tp.id));
     if(text!==tp.text)markedText.set(tp.id,text);
     const m = measure(tp, text===tp.text ? tp : {...tp,text}, st, placeholder);
     metrics.set(tp.id, m);

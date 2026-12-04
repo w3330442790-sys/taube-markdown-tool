@@ -1,3 +1,4 @@
+import { rebaseTopicColors } from "./topic-text-color";
 // 编辑操作:输入旧文档,输出新文档(不可变,未改动的子树保持原引用)
 import { genId } from "./id";
 import { markerCategory } from "./markers";
@@ -45,7 +46,7 @@ function newTopic(doc: MindDoc, init: Partial<Topic> = {}): Topic {
 // ---------- 文字 / 字段 / 样式 ----------
 
 export function setText(doc: MindDoc, id: string, text: string): MindDoc {
-  return updateAt(doc, id, (t) => ({ ...t, text }));
+  return updateAt(doc, id, (t) => ({ ...t, text, textColors: rebaseTopicColors(t.text, text, t.textColors) }));
 }
 
 /** 改节点字段(note / link / labels / markers / collapsed / structure …),值为 undefined 表示删除 */

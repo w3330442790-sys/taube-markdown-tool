@@ -1,3 +1,4 @@
+import type { Topic } from "../../src/core/types";
 import type { TopicTextMarks } from '../../src/fusion/text-marks';
 
 /** Small safe inline AST: HTML is always literal; host capabilities are explicit. */
@@ -79,6 +80,16 @@ export function parseRich(text:string, depth = 0):RichToken[] {
 export function richPlainText(tokens:RichToken[]):string { return tokens.map(t=>t.children ? richPlainText(t.children) : t.text??t.target??"").join(""); }
 export function isRichText(text:string):boolean { return parseRich(text).some(t=>t.kind!=="text") || /<br\s*\/?>|\\[!-/:-@[-`{-~]/i.test(text); }
 export function safeInlineColor(value:string|undefined):string|null { return typeof value==="string"&&/^#[0-9a-f]{6}$/i.test(value)?value:null; }
+
+export function topicDisplayText(topic: Topic, projection?: TopicTextMarks): string {
+  const local = (Array.isArray(topic.textColors) ? topic.textColors : [])
+    .filter(mark => mark && Number.isInteger(mark.from) && Number.isInteger(mark.to)
+      && mark.from >= 0 && mark.to > mark.from && mark.to <= topic.text.length && safeInlineColor(mark.color))
+    .map(mark => ({ ...mark, text: topic.text.slice(mark.from, mark.to), format: 'text-color' as const }));
+  const incoming = projection?.text === topic.text ? projection.marks : [];
+  const marks = [...local, ...incoming.filter(mark => !local.some(color => mark.from < color.to && mark.to > color.from))];
+  return marks.length ? markedTopicText(topic.text, {id:topic.id,text:topic.text,marks}) : topic.text;
+}
 
 /** Build a preview only, leaving the editable topic text and its Markdown untouched. */
 export function markedTopicText(text: string, projection?: TopicTextMarks): string {

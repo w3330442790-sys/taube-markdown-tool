@@ -216,7 +216,10 @@ async function check(name,fn){await fn();results.push(name);console.log('PASS '+
    await editor.press('Home');await editor.press('Shift+ArrowRight');await editor.press('Shift+ArrowRight');
    const bar=page.getByRole('toolbar',{name:'选中文字格式'});await bar.waitFor();
    await bar.getByRole('button',{name:'应用上次颜色',exact:true}).click();
-   await page.waitForFunction(()=>window.__testDoc.root.children.find(n=>n.id==='edit').text.startsWith('<span style="color:#dc2626">苹果</span>'));
+   await page.waitForFunction(()=>window.__testDoc.root.children.find(n=>n.id==='edit').textColors?.[0]?.color==='#dc2626');
+   assert.equal(await editor.inputValue(),'苹果、香蕉，梨');
+   assert.equal(await page.evaluate(()=>window.__testDoc.root.children.find(n=>n.id==='edit').text),'苹果、香蕉，梨');
+   assert.equal(await bar.locator('.wm-topic-format-quick-color span').evaluate(el=>getComputedStyle(el).color),'rgb(220, 38, 38)');
    await page.keyboard.press('Escape');
    await bar.waitFor({state:'hidden'});
    await editor.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));

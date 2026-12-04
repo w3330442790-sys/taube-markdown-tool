@@ -58,6 +58,7 @@ export interface Range {
 }
 
 export interface Topic {
+  textColors?: import("./topic-text-color").TopicTextColor[];
   id: string;
   text: string;
   collapsed?: boolean;

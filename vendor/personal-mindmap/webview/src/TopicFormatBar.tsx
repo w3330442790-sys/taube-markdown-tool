@@ -63,7 +63,7 @@ export function TopicFormatBar({editor,apply,fixed=false}:{editor:RefObject<HTML
       </button>
     ))}
     <button type="button" className="wm-topic-format-quick-color" aria-label={t("inlineApplyLastColor")} title={t("inlineApplyLastColor")} onClick={()=>choose(lastColor)}>
-      <span aria-hidden="true" style={{borderBottomColor:INLINE_COLORS[lastColor]}}>A</span>
+      <span aria-hidden="true" style={{color:INLINE_COLORS[lastColor],borderBottomColor:INLINE_COLORS[lastColor]}}>A</span>
     </button>
     <button type="button" className="wm-topic-format-colors" aria-label={t("inlineTextColor")} title={t("inlineTextColor")} aria-expanded={showColors} onClick={()=>setShowColors(open=>!open)}>
       <span aria-hidden="true">⌄</span>

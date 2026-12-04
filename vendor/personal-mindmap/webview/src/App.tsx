@@ -10,6 +10,7 @@ import { getTopic, indexDoc, subtreeIds } from "../../src/core/query";
 import { markdownLosses, toMarkdown } from "../../src/core/markdown";
 import { clipboardTopics } from '../../src/fusion/clipboard';
 import { applyInlineFormat, type InlineFormat } from "../../src/core/inline-format";
+import { isTopicColorFormat, paintTopicText, rebaseTopicColors, type TopicTextColor } from "../../src/core/topic-text-color";
 import { convertPrimaryLevelKind } from '../../src/fusion/markdown';
 import { setImageWidth } from '../../vendor/gogoga/src/inline';
 import { relationshipGeom } from "../../src/core/layout/geometry";
@@ -36,6 +37,7 @@ export interface Editing {
   id: string;
   value: string;
   selectAll: boolean;
+  textColors?: TopicTextColor[];
 }
 
 export type ExportFormat = "png" | "svg" | "md" | "pdf";
@@ -382,10 +384,13 @@ export function App({ host }: { host: Host }) {
     if (!e || !d) return;
     setEditing(null);
     let next = d;
-    if (getTopic(d, e.id)) next = ops.setText(d, e.id, e.value);
+    const topic = getTopic(d, e.id);
+    if (topic) next = e.textColors
+      ? ops.updateTopic(d, e.id, {text:e.value,textColors:e.textColors.length?e.textColors:undefined})
+      : ops.setText(d, e.id, e.value);
     else if (ops.findRange(d, e.id)) next = ops.updateRange(d, e.id, { text: e.value.trim() ? e.value : undefined });
     else if (d.relationships?.some((r) => r.id === e.id)) next = ops.updateRelationship(d, e.id, { text: e.value.trim() ? e.value : undefined });
-    if (textOf(d, e.id) !== e.value) commit(next);
+    if (textOf(d, e.id) !== e.value || (e.textColors && JSON.stringify(e.textColors)!==JSON.stringify(topic?.textColors??[]))) commit(next);
     if (then === "child") addTopicTo(next, "child", e.id);
     else focusCapture();
   };
@@ -612,15 +617,23 @@ export function App({ host }: { host: Host }) {
     const current=editingRef.current;if(!current||!linkChoices)return;
     const value=current.value.slice(0,linkChoices.start)+`[[${choice}]]`+current.value.slice(linkChoices.end);
     const cursor=linkChoices.start+choice.length+4;
-    setEditing({...current,value});setLinkChoices(null);
+    setEditing({...current,value,textColors:current.textColors && (rebaseTopicColors(current.value,value,current.textColors)??[])});setLinkChoices(null);
     requestAnimationFrame(()=>{captureRef.current?.focus();captureRef.current?.setSelectionRange(cursor,cursor);});
   };
   const formatTopicSelection=(format:InlineFormat)=>{
     const current=editingRef.current,editor=captureRef.current;
     if(!current||!editor||readOnly||composing.current||editor.selectionStart===editor.selectionEnd)return;
+    if (isTopicColorFormat(format)) {
+      const d = docRef.current;
+      const topic = d && getTopic(d, current.id);
+      if (!topic) return;
+      const colors = current.textColors ?? rebaseTopicColors(topic.text, current.value, topic.textColors);
+      setEditing({...current,textColors:paintTopicText(colors,editor.selectionStart,editor.selectionEnd,format)});
+      return;
+    }
     const result=applyInlineFormat(current.value,editor.selectionStart,editor.selectionEnd,format,true);
     if(result.text===current.value&&result.start===editor.selectionStart&&result.end===editor.selectionEnd)return;
-    setEditing({...current,value:result.text});setLinkChoices(null);
+    setEditing({...current,value:result.text,textColors:current.textColors && (rebaseTopicColors(current.value,result.text,current.textColors)??[])});setLinkChoices(null);
     requestAnimationFrame(()=>{
       if(editingRef.current?.id!==current.id||captureRef.current!==editor)return;
       editor.focus();editor.setSelectionRange(result.start,result.end);
@@ -1230,7 +1243,10 @@ export function App({ host }: { host: Host }) {
             onCompositionEnd={() => (composing.current = false)}
             onChange={(e) => {
               const val = e.target.value;
-              if (editingRef.current) setEditing({ ...editingRef.current, value: val });
+              if (editingRef.current) {
+                 const current=editingRef.current;
+                 setEditing({...current,value:val,textColors:current.textColors && (rebaseTopicColors(current.value,val,current.textColors)??[])});
+               }
               else if (targetId && !readOnly && val) setEditing({ id: targetId, value: val, selectAll: false });
               const end=e.target.selectionStart,match=/(?:\[\[|【【)([^\]\n]*)$/.exec(val.slice(0,end));
               const items=match?host.listLinkTargets?.(match[1])??[]:[];

@@ -2,12 +2,13 @@
 import { useEffect, useRef, useState } from "react";
 import * as ops from "../../src/core/ops";
 import { applyInlineFormat, type InlineFormat } from "../../src/core/inline-format";
+import { isTopicColorFormat, paintTopicText, rebaseTopicColors, type TopicTextColor } from "../../src/core/topic-text-color";
 import { TopicFormatBar } from "./TopicFormatBar";
 import { indexDoc } from "../../src/core/query";
 import type { MindDoc, Topic } from "../../src/core/types";
 import type { Actions } from "./App";
 import { t } from "./i18n";
-import {isRichText, markedTopicText} from './rich';
+import {isRichText, topicDisplayText} from './rich';
 import type { TopicTextMarks } from '../../src/fusion/text-marks';
 import {fillRichElement} from './RichTopic';
 import type {Host} from './host';
@@ -64,7 +65,7 @@ export function Outline({ actions: a,docked,wrap,host,textMarks }: {
             wrap={wrap}
             key={topic.id}
             topic={topic}
-            displayText={markedTopicText(topic.text,textMarks?.get(topic.id))}
+            displayText={topicDisplayText(topic,textMarks?.get(topic.id))}
             depth={depth}
             isRoot={topic.id === a.doc.root.id}
             active={focusId === topic.id}
@@ -75,7 +76,9 @@ export function Outline({ actions: a,docked,wrap,host,textMarks }: {
               a.select([topic.id]);
             }}
             onToggle={() => a.readOnly?a.feature('fold',topic.id):a.apply((d) => ops.toggleCollapsed(d, topic.id))}
-            onCommit={(text) => a.apply((d) => ops.setText(d, topic.id, text))}
+            onCommit={(text, colors) => a.apply(d => colors
+              ? ops.updateTopic(d, topic.id, {text,textColors:colors.length?colors:undefined})
+              : ops.setText(d, topic.id, text))}
             onKey={(e, draft) => {
               if(a.readOnly){if(e.key==="Enter"||e.key==="Tab")e.preventDefault();return;}
               const d = a.doc;
@@ -147,7 +150,7 @@ function OutlineRow({
   setRef: (el: HTMLTextAreaElement | null) => void;
   onFocus: () => void;
   onToggle: () => void;
-  onCommit: (text: string) => void;
+  onCommit: (text: string, colors?:TopicTextColor[]) => void;
   onKey: (e: React.KeyboardEvent<HTMLTextAreaElement>, draft: string) => void;
 }) {
   const [draft, setDraft] = useState(topic.text);
@@ -164,6 +167,11 @@ function OutlineRow({
   const applyFormat = (format: InlineFormat) => {
     const field=input.current;
     if(!formatBar||!field||field.selectionStart===field.selectionEnd)return;
+    if (isTopicColorFormat(format)) {
+      const colors = rebaseTopicColors(topic.text,draft,topic.textColors);
+      onCommit(draft,paintTopicText(colors,field.selectionStart,field.selectionEnd,format));
+      return;
+    }
     const result=applyInlineFormat(draft,field.selectionStart,field.selectionEnd,format,true);
     if(result.text===draft)return;
     setDraft(result.text);

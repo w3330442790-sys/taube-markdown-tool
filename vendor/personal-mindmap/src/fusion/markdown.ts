@@ -1,3 +1,4 @@
+import { rebaseTopicColors } from "../core/topic-text-color";
 import type { MindDoc, Topic, Range, Structure } from '../core/types';
 import { hasMarkdownAssets } from '../core/markdown-assets';
 import { parseMarkdown, serializeMarkdown, normalizeKinds, convertLevelKind, markerText, frontmatterValue, setFrontmatterValue, splitMarker, splitBlockId, type ParseOptions } from '../../vendor/gogoga/src/markdown';
@@ -141,6 +142,7 @@ export function parseMarkdownDoc(source: string, title: string, options: Markdow
           boundaries: _boundaries, summaries: _summaries, width: _width, side: _side, hidden: _hidden,
           callout: _callout, calloutColor: _calloutColor, blockId: _blockId, ...extra } = prior;
         Object.assign(current, extra);
+        if (prior.textColors) current.textColors = rebaseTopicColors(prior.text, current.text, prior.textColors);
         if (current.style) { current.style = { ...current.style }; if (fill) current.style.fill = fill; else delete current.style.fill; }
         current.children?.forEach(overlay);
         for (const key of ['boundaries', 'summaries'] as const) {
@@ -416,6 +418,7 @@ export function restoreMarkdownMetadata(source:string,title:string,record:{sourc
     used.add(old.id);
     const {text:_text,note:_note,children:_children,markdown:_markdown,blockId:_block,...extra}=old;
     Object.assign(topic,extra);
+    if (old.textColors) topic.textColors = rebaseTopicColors(old.text, topic.text, old.textColors);
   }
   const {root:_root,floating:_floating,markdown:_markdown,...extra}=record.doc;
   Object.assign(fresh,extra);
