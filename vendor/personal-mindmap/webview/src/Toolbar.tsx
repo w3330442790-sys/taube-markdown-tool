@@ -1,17 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { THEMES } from "../../src/core/theme";
 import { rootStructure } from "../../src/core/layout";
-import { docLook, docTheme } from "../../src/core/doc";
 import { findRange, setDocProp } from "../../src/core/ops";
 import { getTopic } from "../../src/core/query";
 import type { Structure } from "../../src/core/types";
 import type { Actions, ViewPrefs } from "./App";
 import { Icon } from "./icons";
-import { langIsZh, t } from "./i18n";
-import { LookSwitch, StructureIcon, ThemeSwatch } from "./FormatPanel";
-
-const simpleThemes=new Set(["paper","mono","gogoga-mono","gogoga-line","sketch"]);
-const darkThemes=new Set(["slate","quiet-forest","night"]);
+import { t } from "./i18n";
+import { LookSwitch, StructureIcon, ThemePicker } from "./FormatPanel";
 
 function Btn({ icon, label, onClick, disabled, active, title }: { icon: ReactNode; label?: string; onClick: () => void; disabled?: boolean; active?: boolean; title?: string }) {
   return (
@@ -64,7 +59,6 @@ export function Toolbar({ position, actions: a, view, setView, panel, togglePane
   const one = topics.length === 1;
   const ro = a.readOnly;
   const st = rootStructure(a.doc);
-  const theme = docTheme(a.doc);
   return (
     <div className="wm-toolbar-shell" data-position={position ?? 'top'}>
       <div className="wm-toolbar-primary" role="toolbar" aria-label="脑图常用工具">
@@ -138,34 +132,8 @@ export function Toolbar({ position, actions: a, view, setView, panel, togglePane
               <div className="wm-settings-look">
                 <LookSwitch a={a} />
               </div>
-              {([
-                ["themesSimple",THEMES.filter(th=>simpleThemes.has(th.id))],
-                ["themesLight",THEMES.filter(th=>!simpleThemes.has(th.id)&&!darkThemes.has(th.id)&&!th.id.startsWith("custom-"))],
-                ["themesDark",THEMES.filter(th=>darkThemes.has(th.id))],
-                ["themesCustom",THEMES.filter(th=>th.id.startsWith("custom-"))],
-              ] as const).map(([label,themes])=>themes.length>0&&(
-              <section key={label} className="wm-theme-group">
-              <div className="wm-settings-title">{t(label)}</div>
-              <div className="wm-theme-grid">
-                {themes.map((th) => (
-                  <button
-                    key={th.id}
-                    className={"wm-card" + (th.id === theme ? " wm-active" : "")}
-                    aria-pressed={th.id === theme}
-                    disabled={ro}
-                    onClick={() => {
-                      a.apply((d) => setDocProp(d, "theme", th.id));
-                      close();
-                    }}
-                  >
-                    <ThemeSwatch id={th.id} dark={label==="themesDark"||(label==="themesCustom"&&a.dark)} look={docLook(a.doc)} />
-                    <span>{langIsZh() ? th.zh : th.en}</span>
-                  </button>
-                ))}
-              </div>
-              </section>
-              ))}
-          </div>}
+              <ThemePicker a={a} onChoose={close} />
+           </div>}
         </Menu>
         <Menu icon={<Icon.export />} label={t("export")}>
           {(close) => (

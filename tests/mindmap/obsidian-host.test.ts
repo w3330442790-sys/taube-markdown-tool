@@ -237,3 +237,14 @@ test('deferred autosave cannot discard dirty local edits on an external refresh'
  await view.onUnloadFile(view.file);
  assert.equal(copies[0].text,valid('local'));
 });
+
+test('Markdown opening anchor waits for canvas readiness and aligns the owning topic',async()=>{
+ const source='# Root\n\n- Parent\n  - Child\n    child explanation\n- Other\n';
+ const {view,disk}=await fixture(source,{markdown:true,wrapper:true});
+ view.revealLine(4,'note.md');
+ assert.equal(view.events.some((event:any)=>event.type==='select'),false);
+ await view.receive({type:'ready'});
+ const child=view.doc.root.children[0].children[0];
+ assert.deepEqual(view.events.filter((event:any)=>event.type==='select'),[{type:'select',ids:[child.id],align:'center'}]);
+ assert.equal(disk(),source);
+});

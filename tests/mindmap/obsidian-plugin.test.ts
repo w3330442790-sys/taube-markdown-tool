@@ -157,3 +157,32 @@ test('saving settings during dirty-source conflict preserves disk and local reco
   assert.equal(view.conflict,true);assert.deepEqual(copies,[local]);
  } finally {f.cleanup();}
 });
+
+test('preview-to-map captures the visible source line and returns to reading mode',async()=>{
+ const f=await boot();
+ try {
+  const file={path:'study.md',basename:'study',extension:'md'};
+  const leaf:any={app:f.app,file};
+  const md=new f.MarkdownView(leaf);
+  const source='# Root\n- First\n- Second\n';
+  md.getMode=()=> 'preview';
+  md.getViewData=()=>source;
+  let scrolled:number|undefined;
+  md.previewMode={getScroll:()=>2.65,applyScroll:(line:number)=>{scrolled=line;}};
+  leaf.view=md;
+  const map=f.plugin.views.get('markdown-tool-mindmap')(leaf);
+  const requests:unknown[]=[];
+  map.revealLine=(line:number,path:string)=>requests.push({line,path});
+  map.getSelectedPath=()=> '1';
+  map.save=async()=>{};
+  leaf.setViewState=async(state:any)=>{
+   requests.push(state);
+   leaf.view=state.type==='markdown'?md:map;
+  };
+  await f.plugin.openAsMindMap(file,leaf,false);
+  assert.deepEqual(requests.at(-1),{line:2,path:'study.md'});
+  await f.plugin.openAsMarkdown(file,leaf);
+  assert.equal((requests.at(-1) as any).state.mode,'preview');
+  assert.equal(scrolled,2);
+ } finally {f.cleanup();}
+});

@@ -2,8 +2,9 @@ import {setAllTopicShapes} from "../../src/core/shape";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as ops from "../../src/core/ops";
 import { getTopic, countDescendants } from "../../src/core/query";
-import { getTheme, THEMES, tint, type ResolvedStyle } from "../../src/core/theme";
+import { getTheme, THEMES, resolveAll, type ThemeDef, type ResolvedStyle } from "../../src/core/theme";
 import { MARKER_CATEGORIES, markerDef } from "../../src/core/markers";
+import { edgePath } from "../../src/core/layout/geometry";
 import { rootStructure } from "../../src/core/layout";
 import { docFillStyle, docLook, docTheme, cleanStyle } from "../../src/core/doc";
 import { FILL_STYLES, LOOKS, type FillStyle, type LineStyle, type TextAlign, type Look, type MindDoc, type Shape, type Structure, type Style } from "../../src/core/types";
@@ -103,50 +104,74 @@ export function StructureIcon({ s }: { s: Structure }) {
   );
 }
 
-export function ThemeSwatch({ id, dark, look = "standard" }: { id: string; dark: boolean; look?: Look }) {
-  const th = getTheme(id);
-  const p = dark ? th.dark : th.light;
-  const pick = (v: string, i: number) => {
-    const c = p.rainbow[i % p.rainbow.length];
-    return v === "branch" ? c : v === "tint" ? tint(c, p.background) : v === "none" ? "transparent" : v;
-  };
-  const root = p.root.fill === "none" ? "transparent" : p.root.fill;
-  if (look === "hand") {
-    const rootFill = p.root.fill === "none" ? undefined : p.root.fill;
-    const rootStroke = p.root.border === "none" ? (rootFill ?? p.text) : p.root.border;
-    return (
-      <svg width="64" height="40" viewBox="0 0 64 40">
-        <rect width="64" height="40" rx="5" fill={p.background} />
-        {[0, 1, 2].map((i) => (
-          <Rough key={i} id={`sw-${id}-l${i}`} geo={{ t: "path", d: `M40 20 C44 20 42 ${8 + i * 12} 47 ${8 + i * 12}`, size: 20 }} style={{ stroke: p.rainbow[i % p.rainbow.length], strokeWidth: 1.2 }} />
-        ))}
-        {[0, 1, 2].map((i) => {
-          const fill = pick(p.main.fill, i);
-          const stroke = p.main.border === "none" ? fill : pick(p.main.border, i);
-          return (
-            <g key={i} transform={`translate(48,${4 + i * 12})`}>
-              <Rough id={`sw-${id}-m${i}`} geo={{ t: "shape", shape: "rect", w: 12, h: 8 }} style={{ stroke, strokeWidth: 1, fill: fill === "transparent" ? undefined : fill }} />
-            </g>
-          );
-        })}
-        <g transform="translate(16,14)">
-          <Rough id={`sw-${id}-root`} geo={{ t: "shape", shape: "rounded", w: 24, h: 12 }} style={{ stroke: rootStroke, strokeWidth: 1.2, fill: rootFill }} />
-        </g>
-      </svg>
-    );
-  }
+function ThemeSwatch({id, dark, look}: {id:string; dark:boolean; look:Look}) {
+  const nodes = ["top", "middle", "bottom"].map(id => ({id,text:id}));
+  const {palette,styles} = resolveAll({version:1,theme:id,look,root:{id:"center",text:"Center",children:nodes}},dark);
+  const positions = [
+    {id:"center",x:9,y:23,w:30,h:16},
+    ...nodes.map((node,i) => ({id:node.id,x:58,y:8+i*17,w:26,h:12})),
+  ];
   return (
-    <svg width="64" height="40" viewBox="0 0 64 40">
-      <rect width="64" height="40" rx="5" fill={p.background} />
-      {[0, 1, 2].map((i) => (
-        <path key={i} d={`M32 20 C42 20 40 ${8 + i * 12} 48 ${8 + i * 12}`} fill="none" stroke={p.rainbow[i % p.rainbow.length]} strokeWidth="1.6" />
-      ))}
-      {[0, 1, 2].map((i) => (
-        <rect key={i} x="48" y={5 + i * 12} width="12" height="6" rx="2" fill={pick(p.main.fill, i)} stroke={p.main.border === "none" ? "none" : pick(p.main.border, i)} />
-      ))}
-      <rect x="18" y="15" width="22" height="10" rx="3" fill={root} stroke={p.root.border === "none" ? "none" : p.root.border} />
+    <svg aria-hidden="true" className="wm-theme-preview" width="94" height="62" viewBox="0 0 94 62">
+      <rect width="94" height="62" rx="7" fill={palette.background} />
+      {positions.slice(1).map(({id:node,x,y,h}) => {
+        const st = styles.get(node)!;
+        const path = edgePath({from:"center",to:node,x1:39,y1:31,x2:x,y2:y+h/2,orient:"h",fromRoot:true},st.lineStyle,0,st.lineSharp);
+        return <path key={node} d={path} fill="none" stroke={st.lineColor} strokeWidth={Math.min(2,st.lineWidth)} strokeDasharray={st.lineDashed?"3 2":undefined} />;
+      })}
+      {positions.map(({id:node,x,y,w,h}) => {
+        const st=styles.get(node)!;
+        const stroke=st.border==="none"?undefined:st.border;
+        const fill=st.fill==="none"?undefined:st.fill;
+        return <g key={node} transform={`translate(${x},${y})`}>
+          {st.hand && st.shape!=="underline" && st.shape!=="none"
+            ? <Rough id={`theme-${id}-${node}`} geo={{t:"shape",shape:st.shape,w,h}} style={{stroke:stroke??fill??st.textColor,fill,strokeWidth:1,fillStyle:st.fillStyle==="none"?undefined:st.fillStyle}} />
+            : <path d={shapePath(st.shape,w,h,node==="center",st.radius)} fill={fill??"none"} stroke={stroke??"none"} strokeWidth={Math.min(2,st.borderWidth)} />}
+          <path d={`M6 ${h/2}h${w-12}`} stroke={st.textColor} strokeWidth={st.bold?2:1.4} strokeLinecap="round" />
+        </g>;
+      })}
     </svg>
   );
+}
+
+const featuredThemes = [
+  ["themesSimple",["paper","mono"]],
+  ["themesLight",["mist","sand","botanical"]],
+  ["themesDark",["slate","quiet-forest","copper"]],
+] as const;
+
+export function ThemePicker({a,onChoose}: {a:Actions;onChoose?:()=>void}) {
+  const theme=docTheme(a.doc);
+  const look=docLook(a.doc);
+  const featured=new Set<string>(featuredThemes.flatMap(([,ids])=>[...ids]));
+  const custom=THEMES.filter(item=>item.id.startsWith("custom-"));
+  const older=THEMES.filter(item=>!featured.has(item.id)&&!item.id.startsWith("custom-"));
+  const [showOlder,setShowOlder]=useState(false);
+  const activeOlder=older.find(item=>item.id===theme);
+  const cards=(themes:ThemeDef[])=><div className="wm-theme-grid">
+    {themes.map(item=><button type="button" key={item.id} className={"wm-card"+(item.id===theme?" wm-active":"")}
+      aria-pressed={item.id===theme} disabled={a.readOnly} onClick={()=>{
+        if(item.id!==theme)a.apply(doc=>ops.setDocProp(doc,"theme",item.id));
+        onChoose?.();
+      }}>
+      <ThemeSwatch id={item.id} dark={a.dark} look={look}/>
+      <span>{langIsZh()?item.zh:item.en}</span>
+    </button>)}
+  </div>;
+  return <div className="wm-theme-picker">
+    {featuredThemes.map(([label,ids])=><section key={label} className="wm-theme-group">
+      <div className="wm-settings-title">{t(label)}</div>
+      {cards(ids.map(getTheme))}
+    </section>)}
+    {custom.length>0&&<section className="wm-theme-group">
+      <div className="wm-settings-title">{t("themesCustom")}</div>
+      {cards(custom)}
+    </section>}
+    <details className="wm-theme-more" open={showOlder} onToggle={event=>setShowOlder(event.currentTarget.open)}>
+      <summary>{t("themesMore")}{activeOlder && <> · {langIsZh()?activeOlder.zh:activeOlder.en}</>}</summary>
+      {showOlder&&cards(older)}
+    </details>
+  </div>;
 }
 
 function ShapeIcon({ shape }: { shape: Shape }) {
@@ -602,7 +627,6 @@ function WholeMapShapes({a}:{a:Actions}) {
 
 function CanvasTab({ a }: { a: Actions }) {
   const doc = a.doc;
-  const theme = docTheme(doc);
   const look = docLook(doc);
   const st = rootStructure(doc);
   const total = countDescendants(doc.root) + 1 + (doc.floating ?? []).reduce((n, f) => n + 1 + countDescendants(f), 0);
@@ -618,16 +642,7 @@ function CanvasTab({ a }: { a: Actions }) {
           <p className="wm-hint">{t("fillStyleHint")}</p>
         </Section>
       )}
-      <Section title={t("theme")}>
-        <div className="wm-theme-grid wm-theme-grid-panel">
-          {THEMES.map((th) => (
-            <button key={th.id} className={"wm-card" + (th.id === theme ? " wm-active" : "")} onClick={() => a.apply((d) => ops.setDocProp(d, "theme", th.id))}>
-              <ThemeSwatch id={th.id} dark={a.dark} look={look} />
-              <span>{langIsZh() ? th.zh : th.en}</span>
-            </button>
-          ))}
-        </div>
-      </Section>
+      <Section title={t("theme")}><ThemePicker a={a} /></Section>
       <Section title={t("structure")}>
         <div className="wm-struct-grid wm-struct-grid-panel">
           {(["map", "logic", "org", "tree"] as Structure[]).map((s) => (

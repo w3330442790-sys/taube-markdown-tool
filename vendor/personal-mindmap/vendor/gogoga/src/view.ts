@@ -26,6 +26,8 @@ export class MindMapView extends WmindView {
   protected selectionChanged():void{this.plugin.syncMarkdownToMap(this);}
   getSelectedPath():string|null{return this.selectedPath();}
   revealPath(path:string):void{this.selectPath(path);}
+  revealLine(line:number,file:string):void{this.revealMarkdownAnchor({line},file);}
+  revealMarkdownPath(path:string,file:string):void{this.revealMarkdownAnchor({path},file);}
   followLine(text:string,line:number):void{this.followSourceLine(text,line);}
   syncFromEditor(text:string):void{if(text!==this.lastText)this.setViewData(text,false);}
   reloadFromSettings():void{void this.refreshFromSettings();}

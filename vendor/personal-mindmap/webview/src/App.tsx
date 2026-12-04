@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { docLook, parse, serialize, type ParseError } from "../../src/core/doc";
 import * as ops from "../../src/core/ops";
 import { deleteOnly, splitIntoChildren, projectView, setFoldLevel, resizeRange, isAnswer, isQuestion, topicNotePreview } from "../../src/core/fusion-ops";
@@ -161,6 +161,8 @@ export function App({ host }: { host: Host }) {
   const [viewport, setViewportState] = useState<Viewport>(host.initialState?.viewport ?? { x: 0, y: 0, k: 1 });
   const vpRef = useRef(viewport);
   const size = useRef({ w: 0, h: 0 });
+  const [canvasReady,setCanvasReady]=useState(false);
+  const [pendingJump,setPendingJump]=useState<{id:string;keepZoom:boolean}|null>(null);
   const needCenter = useRef(!host.initialState?.viewport);
   const [toast, setToast] = useState<string | null>(null);
   const captureRef = useRef<HTMLTextAreaElement>(null);
@@ -250,7 +252,7 @@ export function App({ host }: { host: Host }) {
     setDoc(r.doc);
     const idx = indexDoc(r.doc);
     setSelection((initial && host.initialState?.selection ? host.initialState.selection : selRef.current).filter((id) => idx.has(id) || ops.findRange(r.doc!, id) || r.doc!.relationships?.some((x) => x.id === id)));
-    if (initial) needCenter.current = true;
+    if (initial) needCenter.current = !host.initialState?.viewport;
     bump();
   };
 
@@ -311,6 +313,7 @@ export function App({ host }: { host: Host }) {
   const onSize = useCallback(
     (w: number, h: number) => {
       size.current = { w, h };
+      setCanvasReady(w>0&&h>0);
       if (needCenter.current && sceneRef.current && w) {
         needCenter.current = false;
         if(host.editorSettings?.openView==="center")setViewport({x:w/2,y:h/2,k:1});else fit();
@@ -532,10 +535,12 @@ export function App({ host }: { host: Host }) {
   };
 
   /** 跳到匹配项:折叠在里面的先展开祖先,再选中并滚动到可见 */
-  const jumpTo = (id: string) => {
+  const jumpTo = (id: string,keepZoom=false) => {
     const d = docRef.current;
     if (!d) return;
-    const idx = indexDoc(d), ancestors = new Set<string>([id]);
+    const idx = indexDoc(d);
+    if(!idx.has(id))return;
+    const ancestors = new Set<string>([id]);
     const expanded: Record<string, boolean> = {};
     for (let parent = idx.get(id)?.parent; parent; parent = idx.get(parent.id)?.parent ?? null) {
       ancestors.add(parent.id); expanded[parent.id] = false;
@@ -544,10 +549,17 @@ export function App({ host }: { host: Host }) {
     setHidden(old => new Set([...old].filter(key => !ancestors.has(key))));
     if ([...ancestors].some(key => idx.get(key)?.topic.hidden)) setShowHidden(true);
     if (focusId) setFocusId(null);
+    needCenter.current=false;
     setSelection([id]);
-    requestAnimationFrame(() => {
-      const box = sceneRef.current?.layout.nodes.get(id);
-      if (!box) return;
+    setPendingJump({id,keepZoom});
+  };
+  const jumpRef=useRef(jumpTo);
+  jumpRef.current=jumpTo;
+
+  useLayoutEffect(()=>{
+      if(!pendingJump||!canvasReady||view!=="map")return;
+      const box=scene?.layout.nodes.get(pendingJump.id);
+      if(!box)return;
       const stage = rootRef.current?.querySelector('.wm-stage')?.getBoundingClientRect();
       const results = rootRef.current?.querySelector('.wm-search')?.getBoundingClientRect();
       let left = 24, right = size.current.w - 24, top = 24;
@@ -556,10 +568,11 @@ export function App({ host }: { host: Host }) {
         if (results.left - stage.left > 220) right = Math.min(right, results.left - stage.left - 16);
         else if (results.bottom - stage.top < bottom - 100) top = Math.max(top, results.bottom - stage.top + 16);
       }
-      const k = Math.max(0.2, Math.min(Math.max(vpRef.current.k, 0.8), 1.5, (right - left) / box.w, (bottom - top) / box.h));
+      const preferred=pendingJump.keepZoom?vpRef.current.k:Math.min(Math.max(vpRef.current.k,.8),1.5);
+      const k=Math.max(.2,Math.min(preferred,(right-left)/box.w,(bottom-top)/box.h));
       setViewport({ k, x: (left + right) / 2 - (box.x + box.w / 2) * k, y: (top + bottom) / 2 - (box.y + box.h / 2) * k });
-    });
-  };
+      setPendingJump(null);
+  },[pendingJump,canvasReady,view,scene,setViewport]);
 
   const replaceIn = (ids: string[], find: string, replacement: string, caseSensitive: boolean) => {
     const d = docRef.current;
@@ -765,7 +778,10 @@ export function App({ host }: { host: Host }) {
       } else if(m.type === "setShowHidden"){setShowHidden(m.showHidden);}
       else if(m.type === "setLocked"){setLocked(m.locked);setEditing(null);setLinkingFrom(null);}
       else if(m.type === "foldLevel"){foldRef.current(m.level,!!m.fromSelection);}
-      else if(m.type === "select"){setSelection(m.ids);if(m.center&&m.ids[0])requestAnimationFrame(()=>reveal(m.ids[0]));}
+      else if(m.type === "select"){
+        if(m.align==="center"&&m.ids[0]){setView("map");jumpRef.current(m.ids[0],true);}
+        else{setSelection(m.ids);if(m.center&&m.ids[0])requestAnimationFrame(()=>reveal(m.ids[0]));}
+      }
       else if (m.type === "update") loadRef.current(m.text, false);
       else if (m.type === "command") runRef.current(m.command);
     });

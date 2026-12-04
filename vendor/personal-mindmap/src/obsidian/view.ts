@@ -33,6 +33,8 @@ export class WmindView extends TextFileView {
   private recoverySaved='';
   private recoveryTask:Promise<void>|null=null;
   private pendingSubpath:string|null=null;
+  private canvasReady=false;
+  private pendingMarkdownAnchor:{file:string;anchor:{line:number}|{path:string}}|null=null;
   private mountedPath='';
   private mountGeneration=0;
   private editQueue:Promise<void>=Promise.resolve();
@@ -159,6 +161,7 @@ export class WmindView extends TextFileView {
     await this.recoveryTask;this.recoveryTask=null;
   }
   private unmount():void{
+    this.canvasReady=false;
     this.mountGeneration++;this.root?.unmount();this.root=null;this.listeners.clear();
     for(const action of this.headerActions)action.remove();
     this.headerActions=[];
@@ -205,6 +208,9 @@ export class WmindView extends TextFileView {
         if(this.markdownMode&&this.currentDoc&&!this.pendingMarkdown){const migration=repairMindmapMarkdown(this.lastText,this.file?.basename??'',this.file?this.plugin.markdownMaps?.get(this.file.path):undefined,this.plugin.rootRule());if(migration){this.pendingMarkdown={source:migration.text,doc:migration.doc,spans:migration.spans,before:this.lastText,legacySource:this.lastText};this.lastText=migration.text;this.data=migration.text;this.currentDoc=migration.doc;await this.save();}}
         this.emit({type:'init',text:this.currentDoc?serialize(this.currentDoc):this.lastText,lang:moment.locale(),fileName:this.file?.basename??'mindmap',host:'obsidian'});
         if(Array.isArray(this.currentDoc?.fusionWarnings))for(const warning of this.currentDoc.fusionWarnings)if(typeof warning==='string')new Notice(warning);
+        this.canvasReady=true;
+        const anchor=this.pendingMarkdownAnchor;this.pendingMarkdownAnchor=null;
+        if(anchor&&anchor.file===this.file?.path)this.revealMarkdownAnchor(anchor.anchor,anchor.file);
         if(this.pendingSubpath){const subpath=this.pendingSubpath;this.pendingSubpath=null;this.revealSubpath(subpath);}
         return;
       }
@@ -276,13 +282,30 @@ export class WmindView extends TextFileView {
     const node=[...nav.lines].find(([,sourceLine])=>sourceLine===line)?.[0];
     return node?pathOf(node):null;
   }
-  protected selectPath(path:string):void{
+  protected revealMarkdownAnchor(anchor:{line:number}|{path:string},file:string):void{
+    if(!this.canvasReady){
+      this.pendingMarkdownAnchor={anchor,file};
+      return;
+    }
+    if(file!==this.file?.path||!this.currentDoc||!this.markdownMode)return;
+    if("path" in anchor){this.selectPath(anchor.path,"center");return;}
+    let closest:{id:string;line:number}|undefined;
+    const visit=(topic:Topic)=>{
+      const line=(topic.markdown as {sourceLine?:number}|undefined)?.sourceLine;
+      if(line!==undefined&&line<=anchor.line&&(!closest||line>closest.line))closest={id:topic.id,line};
+      topic.children?.forEach(visit);
+    };
+    visit(this.currentDoc.root);
+    this.currentDoc.floating?.forEach(visit);
+    if(closest)this.emit({type:'select',ids:[closest.id],align:'center'});
+  }
+  protected selectPath(path:string,align?:"center"):void{
     const nav=this.sourceNavigation();if(!nav)return;
-    if(path===''){this.emit({type:'select',ids:[this.currentDoc!.root.id],center:true});return;}
+    if(path===''){this.emit({type:'select',ids:[this.currentDoc!.root.id],...(align?{align}:{center:true})});return;}
     const node=findByPath(nav.md.root,path);if(!node)return;
     const line=nav.lines.get(node);
     const topic=nav.topics.find(n=>(n.markdown as {sourceLine?:number}|undefined)?.sourceLine===line);
-    if(topic)this.emit({type:'select',ids:[topic.id],center:true});
+    if(topic)this.emit({type:'select',ids:[topic.id],...align?{align}:{center:true}});
   }
   protected followSourceLine(text:string,line:number):void{const path=pathAtLine(text,line,this.plugin.rootRule());if(path!==null)this.selectPath(path);}
 }

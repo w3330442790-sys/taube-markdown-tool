@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {THEMES,getTheme,registerFusionThemes,resolveAll,type FusionCustomTheme} from "../../vendor/personal-mindmap/src/core/theme";
+import {THEMES,getTheme,luminance,registerFusionThemes,resolveAll,type FusionCustomTheme} from "../../vendor/personal-mindmap/src/core/theme";
 import type {MindDoc} from "../../vendor/personal-mindmap/src/core/types";
 test("gogoga themes coexist with all original themes",()=>{
  for(const id of ["classic","fresh","business","night","sketch","mono","gogoga-snow","gogoga-rainbow","gogoga-business","gogoga-warm","gogoga-mono","gogoga-line","gogoga-forest"])assert.equal(getTheme(id).id,id);
@@ -32,3 +32,24 @@ test("same-tier alignment uses widest actual node but preserves explicit width o
 });
 import { edgePath } from "../../vendor/personal-mindmap/src/core/layout/geometry";
 test("custom sharp elbow edges have square corners",()=>{const edge={from:"a",to:"b",x1:0,y1:0,x2:100,y2:80,orient:"h" as const,fromRoot:false};assert.match(edgePath(edge,"elbow"),/Q/);assert.doesNotMatch(edgePath(edge,"elbow",0,true),/Q/);});
+
+test("featured palettes remain distinct and readable in both Obsidian modes",()=>{
+  const ids=["paper","mono","mist","sand","botanical","slate","quiet-forest","copper"];
+  const ratio=(a:string,b:string)=>{
+    const values=[luminance(a),luminance(b)].sort((x,y)=>y-x);
+    return (values[0]+.05)/(values[1]+.05);
+  };
+  for(const dark of [false,true]){
+    const previews=ids.map(theme=>{
+      const branches=Array.from({length:6},(_,i)=>({id:"branch-"+i,text:"Branch"}));
+      const {palette,styles}=resolveAll({version:1,theme,root:{id:"root",text:"Root",children:branches}},dark);
+      const signature=[palette.background,palette.rainbow,Array.from(styles.values(),node=>[node.shape,node.fill,node.lineColor])];
+      for(const node of styles.values()){
+        const bg=node.fill==="none"?palette.background:node.fill;
+        assert.ok(ratio(node.textColor,bg)>=4.5,[theme,dark,node.kind,node.textColor,bg].join(" "));
+      }
+      return JSON.stringify(signature);
+    });
+    assert.equal(new Set(previews).size,ids.length,"duplicate featured palettes in "+(dark?"dark":"light")+" mode");
+  }
+});

@@ -1,3 +1,4 @@
+import type { EditorView } from "@codemirror/view";
 import {
   Component,
   FileView,
@@ -74,6 +75,7 @@ export default class MindMapPlugin extends Plugin {
   private markdownOverride = new Set<string>();
   /** 脑图笔记临时以 Markdown 打开时，标签页右上角那个「以思维导图打开」按钮 */
   private mapButtons = new Map<MarkdownView, HTMLElement>();
+  private markdownPositions = new WeakMap<WorkspaceLeaf,{file:string;mode:"source"|"preview";scroll:number}>();
 
   private mathReady = false;
   private propertyIcons: PropertyIconDecorator | null = null;
@@ -563,30 +565,58 @@ export default class MindMapPlugin extends Plugin {
     }
   }
 
-  /** 从脑图切到 Markdown：选中了节点就跳到它那一行（先落盘，行号按文件里的实际文本算） */
+
+  private markdownPosition(view: MarkdownView): {mode:"source"|"preview";line:number;scroll:number} {
+    if (view.getMode?.() === "preview") {
+      const scroll = view.previewMode.getScroll();
+      const line = Number.isFinite(scroll) ? Math.max(0, Math.floor(scroll)) : 0;
+      return {mode:"preview",line,scroll:Number.isFinite(scroll)?scroll:line};
+    }
+    const editor=view.editor;
+    const cursor=editor.getCursor().line;
+    const cm=(editor as unknown as {cm?:EditorView}).cm;
+    let line=cursor;
+    if(cm?.scrollDOM.isConnected){
+      const viewport=cm.scrollDOM.getBoundingClientRect();
+      const caret=cm.coordsAtPos(cm.state.selection.main.head);
+      if(viewport.height>0&&(!caret||caret.bottom<viewport.top||caret.top>viewport.bottom)){
+        const x=Math.max(viewport.left,cm.contentDOM.getBoundingClientRect().left)+8;
+        const pos=cm.posAtCoords({x,y:viewport.top+viewport.height*.4},false);
+        if(pos!==null)line=cm.state.doc.lineAt(pos).number-1;
+      }
+    }
+    const scroll=view.currentMode?.getScroll?.();
+    return {mode:"source",line,scroll:typeof scroll==="number"&&Number.isFinite(scroll)?scroll:line};
+  }
+
+  /** 从脑图返回原阅读模式并滚到当前主题对应的行。 */
   async openAsMarkdown(file: TFile, leaf: WorkspaceLeaf): Promise<void> {
     const from = leaf.view;
     let path: string | null = null;
     if (from instanceof MindMapView && from.file === file) {
-      path = from.getSelectedPath();
       from.rememberViewportNow();
       await from.save();
+      if(leaf.view!==from||from.file!==file)return;
+      path=from.getSelectedPath();
     }
+    const previous=this.markdownPositions.get(leaf);
+    const saved=previous?.file===file.path?previous:undefined;
+    const mode=saved?.mode??"source";
     this.markdownOverride.add(file.path);
     try {
-      await leaf.setViewState({ type: "markdown", state: { file: file.path, mode: "source" }, active: true });
+      await leaf.setViewState({ type: "markdown", state: { file: file.path, mode }, active: true });
     } finally {
       this.markdownOverride.delete(file.path);
     }
-    if (path === null) return;
-    const view = leaf.view;
-    if (!(view instanceof MarkdownView) || view.file !== file) return;
-    const line = lineOfPath(view.editor.getValue(), path, this.rootRule());
-    if (line === null) return;
-    const editor = view.editor;
-    editor.setCursor({ line, ch: editor.getLine(line).length });
-    editor.scrollIntoView({ from: { line, ch: 0 }, to: { line, ch: 0 } }, true);
-    editor.focus();
+    const view=leaf.view;
+    if(!(view instanceof MarkdownView)||view.file!==file)return;
+    const line=path===null?null:lineOfPath(mode==="preview"?view.getViewData():view.editor.getValue(),path,this.rootRule());
+    if(mode==="preview"){
+      if(line!==null||saved)view.previewMode.applyScroll(line??saved!.scroll);
+    }else if(line!==null){
+      view.editor.setCursor({line,ch:0});
+      view.editor.scrollIntoView({from:{line,ch:0},to:{line,ch:0}},true);
+    }else if(saved)view.currentMode?.applyScroll(saved.scroll);
   }
 
   /**
@@ -814,23 +844,29 @@ export default class MindMapPlugin extends Plugin {
   }
 
   async openAsMindMap(file: TFile, leaf: WorkspaceLeaf, remember = this.settings.rememberView): Promise<void> {
-    const icon = this.settings.listIcon;
-    const needsIcon = !!icon && !this.app.metadataCache.getCache(file.path)?.frontmatter?.[ICON_KEY];
-    if (remember && (!this.isMindMapFile(file.path) || needsIcon)) {
-      await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-        fm[FRONTMATTER_KEY] = true;
-        if (needsIcon) fm[ICON_KEY] = icon;
+    const from=leaf.view;
+    const position=from instanceof MarkdownView&&from.file===file&&(from.editor||from.getMode?.()==="preview")?this.markdownPosition(from):null;
+    if(position)this.markdownPositions.set(leaf,{file:file.path,mode:position.mode,scroll:position.scroll});
+    const icon=this.settings.listIcon;
+    const needsIcon=!!icon&&!this.app.metadataCache.getCache(file.path)?.frontmatter?.[ICON_KEY];
+    const writePreference=remember&&(!this.isMindMapFile(file.path)||needsIcon);
+    let path:string|null=null;
+    if(writePreference){
+      if(position&&from instanceof MarkdownView){
+        const text=position.mode==="preview"?from.getViewData():from.editor.getValue();
+        path=pathAtLine(text,position.line,this.rootRule());
+      }
+      await this.app.fileManager.processFrontMatter(file,(fm:Record<string,unknown>)=>{
+        fm[FRONTMATTER_KEY]=true;
+        if(needsIcon)fm[ICON_KEY]=icon;
       });
+      if(leaf.view!==from)return;
     }
-    // 从 Markdown 切过来：选中光标所在的那个节点（中心主题那行不算，回到上次的位置更有用）
-    const from = leaf.view;
-    let path: string | null = null;
-    if (from instanceof MarkdownView && from.file === file) {
-      path = pathAtLine(from.editor.getValue(), from.editor.getCursor().line, this.rootRule());
-      if (path === "") path = null;
+    await leaf.setViewState({type:VIEW_TYPE_MINDMAP,state:{file:file.path},active:true});
+    if(leaf.view instanceof MindMapView&&position){
+      if(writePreference){if(path!==null)leaf.view.revealMarkdownPath(path,file.path);}
+      else leaf.view.revealLine(position.line,file.path);
     }
-    await leaf.setViewState({ type: VIEW_TYPE_MINDMAP, state: { file: file.path }, active: true });
-    if (path !== null && leaf.view instanceof MindMapView) leaf.view.revealPath(path);
   }
 
   // ---------- 命令 ----------

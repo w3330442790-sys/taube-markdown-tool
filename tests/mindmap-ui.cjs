@@ -69,6 +69,26 @@ async function check(name,fn){await fn();results.push(name);console.log('PASS '+
    await page.setViewportSize({width:1450,height:980});await command(page,'fit');
    await command(page,'expandAll');
  });
+
+ await check('Markdown handoff centers a collapsed descendant without writing the map',async()=>{
+   await command(page,'collapseAll');
+   await command(page,'zoomOut');
+   const zoomBefore=await page.evaluate(()=>window.__testViewState.viewport.k);
+   const before=await page.evaluate(()=>JSON.stringify(window.__testDoc));
+   await page.evaluate(()=>window.postMessage({type:'select',ids:['detail'],align:'center'},'*'));
+   const node=page.locator('.wm-topic[data-id="detail"]');
+   await node.waitFor();
+   await page.waitForFunction(()=>{
+     const target=document.querySelector('.wm-topic[data-id="detail"]')?.getBoundingClientRect();
+     const canvas=document.querySelector('.wm-canvas')?.getBoundingClientRect();
+     return target&&canvas&&Math.abs(target.x+target.width/2-canvas.x-canvas.width/2)<8
+       &&Math.abs(target.y+target.height/2-canvas.y-canvas.height/2)<8;
+   });
+   assert.equal(await page.evaluate(()=>window.__testViewState.selection[0]),'detail');
+   assert.equal(await page.evaluate(()=>window.__testViewState.viewport.k),zoomBefore);
+   assert.equal(await page.evaluate(()=>JSON.stringify(window.__testDoc)),before);
+   await command(page,'expandAll');
+ });
  await check('loads original primary canvas and rich nodes',async()=>{const count=node=>1+(node.children??[]).reduce((sum,c)=>sum+count(c),0);assert.equal(await page.locator('.wm-topic[data-kind="topic"]').count(),count(fixture.root));assert.ok(await page.locator('strong').count());assert.equal(await page.locator('.wm-rich-topic img').count(),1);});
  const touchSession=await page.context().newCDPSession(page);
  async function swipe(x,y,dx,dy=0){
@@ -125,7 +145,10 @@ async function check(name,fn){await fn();results.push(name);console.log('PASS '+
    assert.ok((await tb.boundingBox()).y<80);
    const before=await page.evaluate(()=>window.__testDoc.theme);
    await tb.getByRole('button',{name:'主题风格',exact:true}).click();
-   const cards=tb.locator('.wm-theme-grid button');assert.ok(await cards.count()>5);
+   const cards=tb.locator('.wm-theme-group .wm-theme-grid button');assert.equal(await cards.count(),8);
+   const more=tb.locator('.wm-theme-more');assert.equal(await more.getAttribute('open'),null);
+   await more.locator('summary').click();await more.getByRole('button',{name:'经典',exact:true}).waitFor();
+   await more.locator('summary').click();
    await cards.nth(1).click();assert.notEqual(await page.evaluate(()=>window.__testDoc.theme),before);
    await command(page,'undo');
  });

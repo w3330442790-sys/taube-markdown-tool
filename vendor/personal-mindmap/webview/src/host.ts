@@ -29,7 +29,7 @@ export type InMsg =
   | { type: "init"; text: string; lang: string; fileName: string; host: HostKind }
   | { type: "update"; text: string }
   | { type: "textMarks"; topics: TopicTextMarks[] }
-  | { type: "select"; ids: string[]; center?: boolean }
+  | { type: "select"; ids: string[]; center?: boolean; align?: "center" }
   | { type:"setShowHidden";showHidden:boolean }
   | { type: "setLocked"; locked: boolean }
   | { type: "foldLevel"; level: number | null; fromSelection?: boolean }

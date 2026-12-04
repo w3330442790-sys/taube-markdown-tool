@@ -186,18 +186,24 @@
   grid-template-columns: repeat(2, 1fr);
   min-width: 200px;
 }
-.wm-theme-grid {
-  min-width: 250px;
-}
+.wm-theme-picker { min-width: 0; }
 .wm-theme-group + .wm-theme-group { margin-top: 14px; }
-.wm-theme-group .wm-card {
-  min-height: 62px;
-  border-radius: 8px;
-}
-.wm-theme-grid-panel,
-.wm-struct-grid-panel {
+.wm-theme-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.wm-theme-picker .wm-card {
   min-width: 0;
+  padding: 4px 4px 6px;
+  border: 1px solid var(--wm-border);
+  border-radius: 10px;
+  color: var(--wm-fg);
 }
+.wm-theme-picker .wm-card.wm-active { border-color: var(--wm-accent); }
+.wm-theme-picker .wm-card:focus-visible { outline: 2px solid var(--wm-accent); outline-offset: 2px; }
+.wm-theme-preview { display: block; width: 100%; height: auto; }
+.wm-theme-picker .wm-card span { text-align: center; line-height: 1.25; overflow-wrap: anywhere; }
+.wm-theme-more { margin-top: 12px; }
+.wm-theme-more > summary { padding: 7px 2px; cursor: pointer; }
+.wm-theme-more[open] > summary { margin-bottom: 6px; }
+.wm-struct-grid-panel { min-width: 0; }
 
 /* ---------- 主区域 ---------- */
 .wm-main {

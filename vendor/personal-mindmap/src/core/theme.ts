@@ -142,15 +142,34 @@ function calmPalette(background:string,text:string,branchFill:string,line:string
   });
 }
 
-const paper=calmPalette("#FFFFFF","#272B30","#F1F2F4","#BCC2C9","#282B30");
-const slate=calmPalette("#171A20","#E5E9F0","#2B3341","#737F92","#DCE4F2");
+const paper=calmPalette("#FDFCF9","#292B30","#EFEEE9","#76756F","#323336");
+const paperDark=calmPalette("#202021","#F0EEEA","#313131","#A39F97","#DFDBD2");
+const slate=calmPalette("#141A27","#E7EFFC","#25344C","#809BBC","#364F75");
+const forest=calmPalette("#13221C","#E4F0E8","#23392F","#79A990","#345B48");
+const copper=calmPalette("#251A20","#F6EAE9","#402D37","#BB899A","#6D4252");
+
+function botanical(dark:boolean):Palette{
+  const base=dark
+    ? calmPalette("#202329","#EDEAE4","#343637","#A0B1A4","#CBDAC3")
+    : calmPalette("#F9FAF6","#28342D","#E6EAE5","#64766B","#2E4A3C");
+  return {
+    ...base,
+    lineStyle:"curve",
+    rainbow:dark
+      ? ["#9ABC9E","#E0B17B","#99B5D0","#D79EAD","#BCAAD7","#8FC1B6"]
+      : ["#4B795D","#945F30","#47718A","#984E68","#725986","#3A7774"],
+    main:lv(base.main,{fill:"tint",border:"branch",borderWidth:1,textColor:"text"}),
+  };
+}
 
 export const THEMES: ThemeDef[] = [
-  {id:"paper",zh:"素页",en:"Paper",light:paper,dark:slate},
-  {id:"mist",zh:"薄雾",en:"Mist",light:calmPalette("#F7F9FC","#253345","#E8EFF7","#AAB9CA","#536985"),dark:slate},
-  {id:"sand",zh:"暖纸",en:"Sand",light:calmPalette("#FCFAF7","#39312A","#F1EBE2","#C7B9A8","#6E5746"),dark:calmPalette("#201C19","#EEE3D8","#342B25","#88776B","#E6D0BC")},
-  {id:"slate",zh:"深潜",en:"Slate",light:slate,dark:slate},
-  {id:"quiet-forest",zh:"秘林",en:"Quiet forest",light:calmPalette("#161E1B","#E1EBE5","#263A31","#728D7E","#D3E7D9"),dark:slate},
+  {id:"paper",zh:"素页",en:"Paper",light:paper,dark:paperDark},
+  {id:"mist",zh:"薄雾",en:"Mist",light:calmPalette("#F6FAFD","#263A49","#E1EEF5","#597B95","#365A77"),dark:calmPalette("#15242C","#DFEEF5","#253B48","#83B6CA","#3F657C")},
+  {id:"sand",zh:"暖纸",en:"Sand",light:calmPalette("#FBF5EC","#442E25","#F0E2D0","#956E4F","#7D4934"),dark:calmPalette("#2B211A","#F2E6D8","#403025","#C9A177","#79503A")},
+  {id:"botanical",zh:"植物图鉴",en:"Botanical",light:botanical(false),dark:botanical(true)},
+  {id:"slate",zh:"深蓝",en:"Slate",light:slate,dark:slate},
+  {id:"quiet-forest",zh:"松林",en:"Pine",light:forest,dark:forest},
+  {id:"copper",zh:"暮紫",en:"Dusk",light:copper,dark:copper},
   {
     id: "classic",
     zh: "经典",
@@ -421,7 +440,11 @@ export function luminance(hex: string): number {
 
 /** 底色上用黑字还是白字 */
 export function contrastText(bg: string): string {
-  return luminance(bg) > 0.45 ? "#1F2329" : "#FFFFFF";
+  const light = luminance(bg);
+  const white = 1.05 / (light + .05);
+  const black = (light + .05) / .05;
+  if (white >= black) return "#FFFFFF";
+  return (light + .05) / (luminance("#1F2329") + .05) >= 4.5 ? "#1F2329" : "#000000";
 }
 
 /** #RRGGBB + 透明度 → rgba() */
