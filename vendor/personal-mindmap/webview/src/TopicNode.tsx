@@ -4,7 +4,6 @@ import { markerDef } from "../../src/core/markers";
 import { SELECTION_COLOR, withAlpha, type ResolvedStyle } from "../../src/core/theme";
 import type { Shape } from "../../src/core/types";
 import { RichEnvironment, RichTopic } from "./RichTopic";
-import { Rough } from "./rough";
 import { ICON_SIZE, LABEL_FONT_SIZE, LABEL_HEIGHT, type Content, type Metrics } from "./measure";
 
 export function shapePath(shape: Shape, w: number, h: number, root = false, radius?: number): string {
@@ -147,27 +146,7 @@ export const TopicNode = memo(function TopicNode({ box, style: s, m, content, di
       data-id={box.id}
       opacity={content.viewHidden ? .45 : richEnv.studyMode && content.studyOption && content.studyShown && !content.studyCorrect ? .5 : undefined}
     >
-      {s.hand ? (
-        <>
-          {/* 先铺一层画布底色:斜线之间是空的,不铺的话连线会从节点里穿过去 */}
-          {s.shape === "underline" || s.shape === "none" ? (
-            <rect x={0} y={0} width={w} height={h} fill="transparent" />
-          ) : (
-            <path d={shapePath(s.shape, w, h, s.kind === "root",s.radius)} fill={background} />
-          )}
-          <Rough
-            id={box.id}
-            geo={s.shape === "rounded" && s.radius !== undefined ? {t:"path", d:shapePath(s.shape,w,h,s.kind === "root",s.radius),size:Math.max(w,h)} : { t: "shape", shape: s.shape, w, h }}
-            style={{
-              stroke: hasBorder ? s.border : "none",
-              strokeWidth: hasBorder ? s.borderWidth : 2,
-              fill: s.shape === "underline" ? undefined : s.fill,
-              dashed:s.borderDashed,
-              fillStyle: s.fillStyle === "none" ? undefined : s.fillStyle,
-            }}
-          />
-        </>
-      ) : s.shape === "underline" ? (
+      {s.shape === "underline" ? (
         <>
           <rect x={0} y={0} width={w} height={h} fill={fill} />
           {hasBorder && <line x1={0} y1={h} x2={w} y2={h} stroke={s.border} strokeWidth={s.borderWidth} strokeLinecap="round" strokeDasharray={s.borderDashed ? "6 4" : undefined} />}

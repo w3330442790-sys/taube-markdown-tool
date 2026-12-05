@@ -393,6 +393,70 @@ async function check(name,fn){await fn();results.push(name);console.log('PASS '+
      }
    }
  });
+
+ await check('reading widths reflow long plain and rich nodes without changing note content',async()=>{
+   await page.setViewportSize({width:1450,height:980});
+   await page.goto(`http://127.0.0.1:${server.address().port}/`);
+   const source=await page.evaluate(()=>{
+     const doc={version:1,look:'hand',root:{id:'root',text:'课堂复习',children:[
+       {id:'reading-long',text:'春生夏长，秋收冬藏。阴阳相合，气血调畅，体健而神安。'.repeat(7)},
+       {id:'reading-rich',text:'**长文重点**与段落中的其他说明，保留原有格式与文字内容。'.repeat(7)},
+       {id:'reading-sized',width:200,text:'自定宽度，保持它的原有尺寸。'.repeat(8)},
+       {id:'reading-short',text:'短标题'}
+     ]}};
+     window.__testDoc=doc;
+     window.postMessage({type:'update',text:JSON.stringify(doc)},'*');
+     return JSON.stringify(doc);
+   });
+   const long=page.locator('.wm-topic[data-id="reading-long"]');
+   const rich=page.locator('.wm-topic[data-id="reading-rich"] .wm-rich-topic');
+   const short=page.locator('.wm-topic[data-id="reading-short"]');
+   const manual=page.locator('.wm-topic[data-id="reading-sized"]');
+   await long.waitFor();
+   assert.equal(await long.locator('tspan').first().getAttribute('text-anchor'),'start');
+   assert.equal(await short.locator('tspan').first().getAttribute('text-anchor'),'middle');
+   assert.equal(await rich.evaluate(el=>getComputedStyle(el).textAlign),'left');
+   assert.doesNotMatch(await long.locator('text').first().getAttribute('font-family'),/Excalifont|Xiaolai/);
+   const width=node=>node.evaluate(el=>el.getBBox().width);
+   const narrowWidth=await width(long),manualWidth=await width(manual),shortWidth=await width(short);
+   const lineCount=await long.locator('tspan').count();
+   await page.locator('.wm-toolbar').getByTitle('设置',{exact:true}).click();
+   await page.getByRole('button',{name:'宽松',exact:true}).click();
+   await page.waitForFunction(({width,lines})=>{
+     const node=document.querySelector('.wm-topic[data-id="reading-long"]');
+     return node?.getBBox().width>width+100&&node.querySelectorAll('tspan').length<lines;
+   },{width:narrowWidth,lines:lineCount});
+   assert.equal(await width(manual),manualWidth);
+   assert.equal(await width(short),shortWidth);
+   assert.equal(await page.evaluate(()=>JSON.stringify(window.__testDoc)),source);
+ });
+
+ await check('sidebar and floating color controls share the same live text selection',async()=>{
+   await page.getByTitle('设置',{exact:true}).click();
+   const node=page.locator('.wm-topic[data-id="reading-short"]');
+   await page.evaluate(()=>window.postMessage({type:'select',ids:['reading-short'],align:'center'},'*'));
+   await node.dblclick();
+   const edit=page.getByLabel('topic text');
+   await page.waitForFunction(()=>{
+     const field=document.querySelector('textarea[aria-label="topic text"]');
+     return field===document.activeElement&&field.selectionStart===0&&field.selectionEnd===3;
+   });
+   await edit.press('Home');await edit.press('Shift+ArrowRight');
+   assert.deepEqual(await edit.evaluate(field=>[field.selectionStart,field.selectionEnd]),[0,1]);
+   const panel=page.locator('.wm-panel');
+   if(!await panel.isVisible())await page.locator('.wm-toolbar').getByTitle('格式',{exact:true}).click();
+   const floating=page.getByRole('toolbar',{name:'选中文字格式'});
+   await floating.getByRole('button',{name:'文字颜色',exact:true}).click();
+   await floating.getByRole('button',{name:'标蓝',exact:true}).click();
+   const sidebar=panel.locator('[data-wm-text-color]');
+   assert.equal(await sidebar.getByTitle('#2563eb',{exact:true}).getAttribute('aria-pressed'),'true');
+   await sidebar.getByTitle('#15803d',{exact:true}).click();
+   const ink=await floating.getByRole('button',{name:'应用上次颜色'}).locator('span').evaluate(el=>getComputedStyle(el).color);
+   assert.equal(ink,'rgb(21, 128, 61)');
+   assert.equal(await edit.inputValue(),'短标题');
+   await edit.press('Enter');
+   assert.equal(await node.locator('.wm-rich-topic span[style*="color"]').textContent(),'短');
+ });
  assert.deepEqual(errors,[]);
  fs.writeFileSync(path.resolve(__dirname,'../artifacts/ui-results.json'),JSON.stringify({results,errors},null,2));
  }finally{await browser.close();}

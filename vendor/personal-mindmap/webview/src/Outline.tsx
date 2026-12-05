@@ -2,11 +2,10 @@
 import { useEffect, useRef, useState } from "react";
 import * as ops from "../../src/core/ops";
 import { applyInlineFormat, type InlineFormat } from "../../src/core/inline-format";
-import { isTopicColorFormat, paintTopicText, rebaseTopicColors, type TopicTextColor } from "../../src/core/topic-text-color";
-import { TopicFormatBar } from "./TopicFormatBar";
+import { TopicFormatBar, type TextColorControl } from "./TopicFormatBar";
 import { indexDoc } from "../../src/core/query";
 import type { MindDoc, Topic } from "../../src/core/types";
-import type { Actions } from "./App";
+import type { Actions, OutlineColorSelection } from "./App";
 import { t } from "./i18n";
 import {isRichText, topicDisplayText} from './rich';
 import type { TopicTextMarks } from '../../src/fusion/text-marks';
@@ -34,6 +33,8 @@ export function Outline({ actions: a,docked,wrap,host,textMarks }: {
   actions: Actions;docked?:boolean;wrap?:boolean;host?:Host;textMarks?:ReadonlyMap<string,TopicTextMarks>;
 }) {
   const rows = flatten(a.doc);
+  const reportColorSelection=a.setOutlineColorSelection;
+  useEffect(()=>()=>reportColorSelection(null),[reportColorSelection]);
   const refs = useRef(new Map<string, HTMLTextAreaElement>());
   const [focusId, setFocusId] = useState<string | null>(a.selection[0] ?? a.doc.root.id);
   const pendingFocus = useRef<{ id: string; caret: "end" | "all" } | null>(null);
@@ -70,15 +71,15 @@ export function Outline({ actions: a,docked,wrap,host,textMarks }: {
             isRoot={topic.id === a.doc.root.id}
             active={focusId === topic.id}
             readOnly={a.readOnly}
+            color={a.textColor}
+            reportColorSelection={a.setOutlineColorSelection}
             setRef={(el) => (el ? refs.current.set(topic.id, el) : refs.current.delete(topic.id))}
             onFocus={() => {
               setFocusId(topic.id);
               a.select([topic.id]);
             }}
             onToggle={() => a.readOnly?a.feature('fold',topic.id):a.apply((d) => ops.toggleCollapsed(d, topic.id))}
-            onCommit={(text, colors) => a.apply(d => colors
-              ? ops.updateTopic(d, topic.id, {text,textColors:colors.length?colors:undefined})
-              : ops.setText(d, topic.id, text))}
+            onCommit={text => a.apply(d => ops.setText(d,topic.id,text))}
             onKey={(e, draft) => {
               if(a.readOnly){if(e.key==="Enter"||e.key==="Tab")e.preventDefault();return;}
               const d = a.doc;
@@ -133,6 +134,8 @@ function OutlineRow({
   isRoot,
   active,
   readOnly,
+  color,
+  reportColorSelection,
   setRef,
   onFocus,
   onToggle,
@@ -147,10 +150,12 @@ function OutlineRow({
   isRoot: boolean;
   active: boolean;
   readOnly: boolean;
+  color:TextColorControl;
+  reportColorSelection(range:OutlineColorSelection|null):void;
   setRef: (el: HTMLTextAreaElement | null) => void;
   onFocus: () => void;
   onToggle: () => void;
-  onCommit: (text: string, colors?:TopicTextColor[]) => void;
+  onCommit: (text: string) => void;
   onKey: (e: React.KeyboardEvent<HTMLTextAreaElement>, draft: string) => void;
 }) {
   const [draft, setDraft] = useState(topic.text);
@@ -164,14 +169,15 @@ function OutlineRow({
     if (!active || readOnly) setFormatBar(false);
   }, [active, readOnly]);
   const hasKids = !!topic.children?.length;
+  const trackSelection=(field:HTMLTextAreaElement)=>{
+    const from=field.selectionStart,to=field.selectionEnd;
+    const selected=!readOnly&&from!==to;
+    setFormatBar(selected);
+    reportColorSelection(selected?{id:topic.id,value:field.value,from,to,field}:null);
+  };
   const applyFormat = (format: InlineFormat) => {
     const field=input.current;
     if(!formatBar||!field||field.selectionStart===field.selectionEnd)return;
-    if (isTopicColorFormat(format)) {
-      const colors = rebaseTopicColors(topic.text,draft,topic.textColors);
-      onCommit(draft,paintTopicText(colors,field.selectionStart,field.selectionEnd,format));
-      return;
-    }
     const result=applyInlineFormat(draft,field.selectionStart,field.selectionEnd,format,true);
     if(result.text===draft)return;
     setDraft(result.text);
@@ -181,7 +187,7 @@ function OutlineRow({
       const el = input.current;
       if(!el||el.ownerDocument.activeElement!==el||selectionRevision.current!==revision)return;
       el.setSelectionRange(result.start, result.end);
-      setFormatBar(result.start!==result.end);
+      trackSelection(el);
     });
   };
   return (
@@ -198,10 +204,12 @@ function OutlineRow({
         readOnly={readOnly}
         placeholder={t("emptyText")}
         onFocus={onFocus}
-        onChange={(e) => { setDraft(e.target.value); setFormatBar(false); }}
-        onSelect={e=>setFormatBar(!readOnly&&e.currentTarget.selectionStart!==e.currentTarget.selectionEnd)}
-        onPointerUp={e=>setFormatBar(!readOnly&&e.currentTarget.selectionStart!==e.currentTarget.selectionEnd)}
-        onBlur={() => {
+        onChange={(e) => { setDraft(e.target.value); setFormatBar(false); reportColorSelection(null); }}
+        onSelect={e=>trackSelection(e.currentTarget)}
+        onPointerUp={e=>trackSelection(e.currentTarget)}
+        onBlur={e => {
+          if(e.relatedTarget?.closest("[data-wm-text-color]"))return;
+          reportColorSelection(null);
           selectionRevision.current++;
           setFormatBar(false);
           if (draft !== topic.text) onCommit(draft);
@@ -213,13 +221,14 @@ function OutlineRow({
             selectionRevision.current++;
             e.currentTarget.setSelectionRange(e.currentTarget.selectionEnd,e.currentTarget.selectionEnd);
             setFormatBar(false);
+            reportColorSelection(null);
             return;
           }
           onKey(e, draft);
         }}
       />
       {rich&&<div ref={preview} role="button" tabIndex={0} style={{flex:1,minWidth:0,padding:'5px 4px',whiteSpace:wrap===false?'nowrap':'normal',overflow:'hidden',textOverflow:'ellipsis',cursor:'text'}} onClick={()=>{onFocus();requestAnimationFrame(()=>input.current?.focus());}} onKeyDown={event=>{if(event.key==='Enter'){onFocus();requestAnimationFrame(()=>input.current?.focus());}}}/>}
-      {active&&!readOnly&&formatBar&&<TopicFormatBar editor={input} apply={applyFormat} fixed />}
+      {active&&!readOnly&&formatBar&&<TopicFormatBar editor={input} apply={applyFormat} color={color} fixed />}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import type { Structure } from "../../src/core/types";
 import type { Actions, ViewPrefs } from "./App";
 import { Icon } from "./icons";
 import { t } from "./i18n";
-import { LookSwitch, StructureIcon, ThemePicker } from "./FormatPanel";
+import { StructureIcon, ThemePicker } from "./FormatPanel";
 
 function Btn({ icon, label, onClick, disabled, active, title }: { icon: ReactNode; label?: string; onClick: () => void; disabled?: boolean; active?: boolean; title?: string }) {
   return (
@@ -128,10 +128,6 @@ export function Toolbar({ position, actions: a, view, setView, panel, togglePane
         </Menu>
         <Menu icon={<Icon.theme />} label={t("theme")} alignRight>
           {(close)=><div className="wm-settings" style={{maxHeight:"calc(100vh - 100px)",overflowY:"auto"}}>
-              <div className="wm-settings-title">{t("look")}</div>
-              <div className="wm-settings-look">
-                <LookSwitch a={a} />
-              </div>
               <ThemePicker a={a} onChoose={close} />
            </div>}
         </Menu>
@@ -159,6 +155,14 @@ export function Toolbar({ position, actions: a, view, setView, panel, togglePane
           {(close) => (
             <div className="wm-settings" style={{maxHeight:"calc(100vh - 100px)",overflowY:"auto"}}>
               <div className="wm-settings-title">{t("display")}</div>
+              <div className="wm-settings-title">{t("nodeWrapWidth")}</div>
+              <div className="wm-seg wm-seg-full" role="group" aria-label={t("nodeWrapWidth")}>
+                {(["compact","balanced","wide"] as const).map(width =>
+                  <button key={width} type="button" className={prefs.textWidth === width ? "wm-active" : ""}
+                    aria-pressed={prefs.textWidth === width} onClick={() => setPrefs({textWidth:width})}>
+                    {t(`nodeWrapWidth.${width}`)}
+                  </button>)}
+              </div>
               <Switch label={t("showBranches")} on={prefs.showBranches} onChange={(on) => setPrefs({ showBranches: on })} />
               <Switch label={t("showRelationships")} on={prefs.showRelationships} onChange={(on) => setPrefs({ showRelationships: on })} />
 

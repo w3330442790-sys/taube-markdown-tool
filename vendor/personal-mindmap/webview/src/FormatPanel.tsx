@@ -1,3 +1,4 @@
+import { INLINE_COLORS } from "../../src/core/inline-format";
 import {setAllTopicShapes} from "../../src/core/shape";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import * as ops from "../../src/core/ops";
@@ -6,14 +7,13 @@ import { getTheme, THEMES, resolveAll, type ThemeDef, type ResolvedStyle } from 
 import { MARKER_CATEGORIES, markerDef } from "../../src/core/markers";
 import { edgePath } from "../../src/core/layout/geometry";
 import { rootStructure } from "../../src/core/layout";
-import { docFillStyle, docLook, docTheme, cleanStyle } from "../../src/core/doc";
-import { FILL_STYLES, LOOKS, type FillStyle, type LineStyle, type TextAlign, type Look, type MindDoc, type Shape, type Structure, type Style } from "../../src/core/types";
+import { docTheme, cleanStyle } from "../../src/core/doc";
+import { type LineStyle, type TextAlign, type MindDoc, type Shape, type Structure, type Style } from "../../src/core/types";
 import type { Actions } from "./App";
 import type { Scene } from "./scene";
 import { Icon } from "./icons";
 import { langIsZh, t } from "./i18n";
 import { shapePath } from "./TopicNode";
-import { Rough } from "./rough";
 
 const SWATCHES = [
   "#F0604D", "#F5A623", "#F8D74A", "#3DB47A", "#2FB8AC", "#2F9BEA", "#7C63F2", "#E3578F", "#8E8C99", "#1F2D3D",
@@ -36,20 +36,21 @@ function Section({ title, children, action }: { title: string; children: ReactNo
 }
 
 /** 颜色选择:色块 + 自定义 + 无 / 默认 */
-function Colors({ value, onChange, allowNone }: { value: string | undefined; onChange: (v: string | undefined) => void; allowNone?: boolean }) {
+function Colors({ value, onChange, allowNone, textColor, selecting }: { value: string | null | undefined; onChange: (v: string | undefined) => void; allowNone?: boolean; textColor?:boolean; selecting?:boolean }) {
   return (
-    <div className="wm-colors">
-      <button className={"wm-chip wm-chip-text" + (value === undefined ? " wm-active" : "")} onClick={() => onChange(undefined)} title={t("default")}>
+    <div className="wm-colors" data-wm-text-color={textColor?"":undefined} role={textColor?"group":undefined} aria-label={textColor?t("inlineTextColor"):undefined}
+      onPointerDown={e=>{if(selecting&&(e.target as HTMLElement).closest("button"))e.preventDefault();}}>
+      <button className={"wm-chip wm-chip-text" + (value === undefined ? " wm-active" : "")} aria-pressed={value===undefined} onClick={() => onChange(undefined)} title={t("default")}>
         {t("default")}
       </button>
       {allowNone && (
         <button className={"wm-swatch wm-swatch-none" + (value === "none" ? " wm-active" : "")} onClick={() => onChange("none")} title={t("none")} />
       )}
-      {SWATCHES.map((c) => (
-        <button key={c} className={"wm-swatch" + (value?.toUpperCase() === c ? " wm-active" : "")} style={{ background: c }} onClick={() => onChange(c)} title={c} />
+      {(textColor?[...Object.values(INLINE_COLORS),...SWATCHES]:SWATCHES).map((c) => (
+        <button key={c} className={"wm-swatch" + (value?.toLowerCase() === c.toLowerCase() ? " wm-active" : "")} style={{ background: c }} aria-pressed={value?.toLowerCase()===c.toLowerCase()} onClick={() => onChange(c)} title={c} />
       ))}
       <label className="wm-swatch wm-swatch-custom" title="#RRGGBB">
-        <input type="color" value={value && value.startsWith("#") ? value : "#888888"} onChange={(e) => onChange(e.target.value.toUpperCase())} />
+        <input type="color" value={value && value.startsWith("#") ? value : "#888888"} onChange={(e) => onChange(textColor?e.target.value.toLowerCase():e.target.value.toUpperCase())} />
       </label>
     </div>
   );
@@ -104,9 +105,9 @@ export function StructureIcon({ s }: { s: Structure }) {
   );
 }
 
-function ThemeSwatch({id, dark, look}: {id:string; dark:boolean; look:Look}) {
+function ThemeSwatch({id, dark}: {id:string; dark:boolean}) {
   const nodes = ["top", "middle", "bottom"].map(id => ({id,text:id}));
-  const {palette,styles} = resolveAll({version:1,theme:id,look,root:{id:"center",text:"Center",children:nodes}},dark);
+  const {palette,styles} = resolveAll({version:1,theme:id,root:{id:"center",text:"Center",children:nodes}},dark);
   const positions = [
     {id:"center",x:9,y:23,w:30,h:16},
     ...nodes.map((node,i) => ({id:node.id,x:58,y:8+i*17,w:26,h:12})),
@@ -124,9 +125,7 @@ function ThemeSwatch({id, dark, look}: {id:string; dark:boolean; look:Look}) {
         const stroke=st.border==="none"?undefined:st.border;
         const fill=st.fill==="none"?undefined:st.fill;
         return <g key={node} transform={`translate(${x},${y})`}>
-          {st.hand && st.shape!=="underline" && st.shape!=="none"
-            ? <Rough id={`theme-${id}-${node}`} geo={{t:"shape",shape:st.shape,w,h}} style={{stroke:stroke??fill??st.textColor,fill,strokeWidth:1,fillStyle:st.fillStyle==="none"?undefined:st.fillStyle}} />
-            : <path d={shapePath(st.shape,w,h,node==="center",st.radius)} fill={fill??"none"} stroke={stroke??"none"} strokeWidth={Math.min(2,st.borderWidth)} />}
+          <path d={shapePath(st.shape,w,h,node==="center",st.radius)} fill={fill??"none"} stroke={stroke??"none"} strokeWidth={Math.min(2,st.borderWidth)} />
           <path d={`M6 ${h/2}h${w-12}`} stroke={st.textColor} strokeWidth={st.bold?2:1.4} strokeLinecap="round" />
         </g>;
       })}
@@ -142,10 +141,9 @@ const featuredThemes = [
 
 export function ThemePicker({a,onChoose}: {a:Actions;onChoose?:()=>void}) {
   const theme=docTheme(a.doc);
-  const look=docLook(a.doc);
   const featured=new Set<string>(featuredThemes.flatMap(([,ids])=>[...ids]));
   const custom=THEMES.filter(item=>item.id.startsWith("custom-"));
-  const older=THEMES.filter(item=>!featured.has(item.id)&&!item.id.startsWith("custom-"));
+  const older=THEMES.filter(item=>item.id!=="sketch"&&!featured.has(item.id)&&!item.id.startsWith("custom-"));
   const [showOlder,setShowOlder]=useState(false);
   const activeOlder=older.find(item=>item.id===theme);
   const cards=(themes:ThemeDef[])=><div className="wm-theme-grid">
@@ -154,7 +152,7 @@ export function ThemePicker({a,onChoose}: {a:Actions;onChoose?:()=>void}) {
         if(item.id!==theme)a.apply(doc=>ops.setDocProp(doc,"theme",item.id));
         onChoose?.();
       }}>
-      <ThemeSwatch id={item.id} dark={a.dark} look={look}/>
+      <ThemeSwatch id={item.id} dark={a.dark}/>
       <span>{langIsZh()?item.zh:item.en}</span>
     </button>)}
   </div>;
@@ -193,29 +191,6 @@ function ShapeIcon({ shape }: { shape: Shape }) {
     <svg width="30" height="18" viewBox="-1 -1 30 18">
       <path d={shapePath(shape, 28, 16)} fill="none" stroke="currentColor" strokeWidth="1.5" />
     </svg>
-  );
-}
-
-/** 填充样式的小预览:用 rough.js 实际画一块 */
-function FillIcon({ fs }: { fs: FillStyle }) {
-  return (
-    <svg width="30" height="18" viewBox="-2 -2 30 18">
-      <Rough id={"fill-icon"} geo={{ t: "shape", shape: "rect", w: 26, h: 14 }} style={{ stroke: "currentColor", strokeWidth: 1, fill: fs === "none" ? undefined : "currentColor", fillStyle: fs === "none" ? undefined : fs }} />
-    </svg>
-  );
-}
-
-/** 填充样式选择:value 是当前生效的值,own 是节点 / 文档自己设置的值;再点一次自己设置的值即清除 */
-function FillStylePicker({ value, own, onChange }: { value: FillStyle; own: FillStyle | undefined; onChange: (v: FillStyle | undefined) => void }) {
-  return (
-    <div className="wm-shapes wm-fills">
-      {FILL_STYLES.map((fs) => (
-        <button key={fs} className={"wm-shape" + (value === fs ? " wm-active" : "") + (own === fs ? " wm-own" : "")} title={t(`fillStyle.${fs}`)} onClick={() => onChange(own === fs ? undefined : fs)}>
-          <FillIcon fs={fs} />
-          <span>{t(`fillStyle.${fs}`)}</span>
-        </button>
-      ))}
-    </div>
   );
 }
 
@@ -346,11 +321,6 @@ function TopicStyle({ a, scene, ids, focus }: { a: Actions; scene: Scene; ids: s
       <Section title={t("fill")}>
         <Colors value={own.fill as string | undefined} onChange={(v) => set({ fill: v })} allowNone />
       </Section>
-      {rs?.hand && (
-        <Section title={t("fillStyle")}>
-          <FillStylePicker value={rs.fillStyle} own={own.fillStyle as FillStyle | undefined} onChange={(v) => set({ fillStyle: v })} />
-        </Section>
-      )}
       <Section title={t("border")}>
         <Colors value={own.border as string | undefined} onChange={(v) => set({ border: v, borderWidth: v && v !== "none" && !rs?.borderWidth ? 1.5 : own.borderWidth })} allowNone />
         <div className="wm-row">
@@ -391,13 +361,13 @@ function TopicStyle({ a, scene, ids, focus }: { a: Actions; scene: Scene; ids: s
         </div>
         <div className="wm-row">
           <span className="wm-row-label">{t("align")}</span>
-          <Seg<TextAlign>
-            value={rs?.textAlign ?? "center"}
-            options={(["left", "center", "right"] as TextAlign[]).map((al) => ({ v: al, label: <AlignIcon a={al} />, title: t(`align.${al}`) }))}
-            onChange={(al) => set({ textAlign: al === "center" ? undefined : al })}
+          <Seg<TextAlign | "auto">
+            value={own.textAlign ?? "auto"}
+            options={[{ v: "auto", label: t("default") },...(["left", "center", "right"] as TextAlign[]).map((al) => ({ v: al, label: <AlignIcon a={al} />, title: t(`align.${al}`) }))]}
+            onChange={(al) => set({ textAlign: al === "auto" ? undefined : al })}
           />
         </div>
-        <Colors value={own.textColor as string | undefined} onChange={(v) => set({ textColor: v })} />
+        <Colors value={a.textColor.value} onChange={a.textColor.apply} textColor selecting={a.textColor.selecting} />
       </Section>
       <Section title={t("line")}>
         <Colors value={own.lineColor as string | undefined} onChange={(v) => set({ lineColor: v })} />
@@ -607,41 +577,17 @@ function RelStyle({ a, id }: { a: Actions; id: string }) {
   );
 }
 
-/** 画法切换:标准 / 手绘 */
-export function LookSwitch({ a }: { a: Actions }) {
-  const look = docLook(a.doc);
-  return (
-    <div className="wm-seg wm-seg-full wm-look">
-      {LOOKS.map((l) => (
-        <button key={l} className={l === look ? "wm-active" : ""} disabled={a.readOnly} onClick={() => l !== look && a.apply((d) => ops.setDocProp(d, "look", l === "standard" ? undefined : l))}>
-          {t(`look.${l}`)}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function WholeMapShapes({a}:{a:Actions}) {
   return <><div className="wm-shapes">{SHAPES.map(shape=><button key={shape} className={"wm-shape"+(a.doc.nodeShape===shape?" wm-active":"")} title={t(`shape.${shape}`)} aria-label={`${t("wholeMap")}: ${t(`shape.${shape}`)}`} onClick={()=>a.apply(d=>setAllTopicShapes(d,shape))}><ShapeIcon shape={shape}/></button>)}</div><button className="wm-tb-btn" onClick={()=>a.apply(d=>setAllTopicShapes(d,undefined))}>{t("resetShapes")}</button></>;
 }
 
 function CanvasTab({ a }: { a: Actions }) {
   const doc = a.doc;
-  const look = docLook(doc);
   const st = rootStructure(doc);
   const total = countDescendants(doc.root) + 1 + (doc.floating ?? []).reduce((n, f) => n + 1 + countDescendants(f), 0);
   return (
     <fieldset disabled={a.readOnly} className="wm-fieldset">
       <Section title={t("wholeMapShapes")}><WholeMapShapes a={a}/></Section>
-      <Section title={t("look")}>
-        <LookSwitch a={a} />
-      </Section>
-      {look === "hand" && (
-        <Section title={t("fillStyleDefault")}>
-          <FillStylePicker value={docFillStyle(doc)} own={doc.fillStyle} onChange={(v) => a.apply((d) => ops.setDocProp(d, "fillStyle", v === "hachure" ? undefined : v))} />
-          <p className="wm-hint">{t("fillStyleHint")}</p>
-        </Section>
-      )}
       <Section title={t("theme")}><ThemePicker a={a} /></Section>
       <Section title={t("structure")}>
         <div className="wm-struct-grid wm-struct-grid-panel">

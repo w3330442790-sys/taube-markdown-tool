@@ -1,6 +1,6 @@
 // 内置主题,以及「主题默认值 ← 分支色 ← 节点 style 覆盖」合并出的最终样式
-import { cleanStyle, docFillStyle, docLook, docTheme } from "./doc";
-import { DEFAULT_FILL_STYLE, FillStyle, LineStyle, Look, MindDoc, Shape, SHAPES, Style, TextAlign, Topic } from "./types";
+import { cleanStyle, docTheme } from "./doc";
+import { LineStyle, Look, MindDoc, Shape, SHAPES, Style, TextAlign, Topic } from "./types";
 
 export type TopicKind = "root" | "main" | "sub" | "floating" | "summary";
 
@@ -81,11 +81,8 @@ export interface ResolvedStyle {
   fontFamily: string;
   padX: number;
   padY: number;
-  /** 手绘画法:形状和线条交给 rough.js */
-  hand: boolean;
-  /** 手绘画法下的填充样式;标准画法恒为 solid */
-  fillStyle: FillStyle;
   textAlign: TextAlign;
+  textAlignExplicit?: boolean;
 }
 
 export const SELECTION_COLOR = "#2F7BFF";
@@ -129,8 +126,6 @@ const EXCALI_TINTS: Record<string, string> = {
   "#6741d9": "#d0bfff", "#0c8599": "#99e9f2", "#c2255c": "#fcc2d7", "#099268": "#96f2d7",
   "#1e1e1e": "#e9ecef",
 };
-/** 手绘画法的字体:Excalifont(西文)+ 小赖(中文),都由画布按需加载 */
-export const HAND_FONT = `"WM Excalifont", "WM Xiaolai", ${SANS}`;
 
 function calmPalette(background:string,text:string,branchFill:string,line:string,rootFill:string):Palette{
   return palette({
@@ -457,7 +452,7 @@ export function withAlpha(hex: string, a: number): string {
 
 // ---------- 样式合并 ----------
 
-function resolveLevel(p: Palette, kind: TopicKind, depth: number, branchColor: string, own: Style | undefined, hasChildren = false, look: Look = "standard", fillDefault: FillStyle = DEFAULT_FILL_STYLE): ResolvedStyle {
+function resolveLevel(p: Palette, kind: TopicKind, depth: number, branchColor: string, own: Style | undefined, hasChildren = false): ResolvedStyle {
   const s = cleanStyle(own);
   // 下划线子主题若还有下级,线会像树枝一样从横线上岔出去,默认改成圆角框
   const level = p.tierStyles && kind !== "summary" ? p.tierStyles[Math.min(depth,3)] ?? p[kind] : p[kind];
@@ -465,47 +460,30 @@ function resolveLevel(p: Palette, kind: TopicKind, depth: number, branchColor: s
     ? { ...level, shape: "rounded" as Shape, padX: 10, padY: 6 }
     : level;
   const pick = (v: string) => (v === "branch" ? branchColor : v === "tint" ? tint(branchColor, p.background) : v === "text" ? p.text : v);
-  const hand = look === "hand";
-  const fillStyle: FillStyle = hand ? ((s.fillStyle as FillStyle | undefined) ?? fillDefault) : "solid";
-  const origFill = (s.fill as string | undefined) ?? pick(base.fill);
-  let fill = fillStyle === "none" ? "none" : origFill;
-  // 斜线、点状等稀疏填充时,文字实际落在画布底色上
-  const sparse = fill !== "none" && fillStyle !== "solid";
-  const bg = fill === "none" || sparse ? p.background : fill;
-  let textColor = (s.textColor as string | undefined) ?? pick(base.textColor);
-  if (textColor === "auto") textColor = sparse ? p.text : contrastText(bg);
-  let border = (s.border as string | undefined) ?? pick(base.border);
-  let borderWidth = s.borderWidth ?? base.borderWidth;
-  // Excalidraw 的图形总有描边:没有边框的色块用原底色描边(不填充时也保留这圈描边)
-  if (hand && origFill !== "none" && (border === "none" || borderWidth <= 0)) {
-    border = origFill;
-    borderWidth = 2;
-  }
-  // 稀疏填充压在文字上,和 Excalidraw 的默认填充一样用同色系浅色;本来就接近底色的不变
-  if (sparse && fill.startsWith("#") && Math.abs(luminance(fill) - luminance(p.background)) > 0.3) fill = tint(fill, p.background);
+  const fill = s.fill ?? pick(base.fill);
+  const bg = fill === "none" ? p.background : fill;
+  const textColor = s.textColor ?? pick(base.textColor);
   return {
     kind,
     depth,
     branchColor,
     shape: s.shape ?? base.shape,
     fill,
-    border,
-    borderWidth,
-    textColor,
+    border: s.border ?? pick(base.border),
+    borderWidth: s.borderWidth ?? base.borderWidth,
+    textColor: textColor === "auto" ? contrastText(bg) : textColor,
     fontSize: s.fontSize ?? base.fontSize,
-    // Excalifont 没有粗体,手绘时只在用户明确要求时加粗
-    bold: s.bold ?? (hand ? false : base.bold),
+    bold: s.bold ?? base.bold,
     italic: s.italic ?? base.italic ?? false,
     strike: s.strike ?? false,
     lineColor: (s.lineColor as string | undefined) ?? (base.lineColor ? pick(base.lineColor) : branchColor),
     lineWidth: s.lineWidth ?? base.lineWidth,
     lineStyle: (s.lineStyle as LineStyle | undefined) ?? base.lineStyle ?? p.lineStyle,
-    fontFamily: hand ? HAND_FONT : p.fontFamily,
+    fontFamily: p.fontFamily,
     padX: base.padX,
     padY: base.padY,
-    hand,
-    fillStyle,
-    textAlign: (s.textAlign as TextAlign | undefined) ?? "center",
+    textAlign: s.textAlign ?? "center",
+    textAlignExplicit: s.textAlign !== undefined,
     lineDashed:p.lineDashed,lineSharp:p.lineSharp,
     maxWidth: base.maxWidth, radius: base.radius, borderDashed: base.borderDashed, align: base.align,
   };
@@ -521,14 +499,11 @@ function ownBranchColor(t: Topic): string | undefined {
 
 /** 计算所有节点(含概括主题,键为概括 id)的最终样式 */
 export function resolveAll(doc: MindDoc, dark: boolean): { palette: Palette; styles: Map<string, ResolvedStyle>; look: Look } {
-  const look = docLook(doc);
-  const fillDefault = docFillStyle(doc);
-  const base = getPalette(doc, dark);
-  const p = look === "hand" ? { ...base, fontFamily: HAND_FONT } : base;
+  const p = getPalette(doc, dark);
   const styles = new Map<string, ResolvedStyle>();
   const rb = p.rainbow;
   const visit = (t: Topic, depth: number, branch: string, kind: TopicKind) => {
-    const st = resolveLevel(p, kind, depth, branch, doc.nodeShape && SHAPES.includes(doc.nodeShape) ? {shape:doc.nodeShape,...t.style} : t.style, !!t.children?.length, look, fillDefault);
+    const st = resolveLevel(p, kind, depth, branch, doc.nodeShape && SHAPES.includes(doc.nodeShape) ? {shape:doc.nodeShape,...t.style} : t.style, !!t.children?.length);
     styles.set(t.id, st);
     const children = t.children ?? [];
     children.forEach((c, i) => {
@@ -539,7 +514,7 @@ export function resolveAll(doc: MindDoc, dark: boolean): { palette: Palette; sty
     for (const s of t.summaries ?? []) {
       const from = children.find((c) => c.id === s.from);
       const sb = (from && styles.get(from.id)?.branchColor) ?? branch;
-      styles.set(s.id, resolveLevel(p, "summary", depth + 1, sb, s.style, false, look, fillDefault));
+      styles.set(s.id, resolveLevel(p, "summary", depth + 1, sb, s.style, false));
     }
   };
   // 中心主题的连线颜色由各分支决定
@@ -549,5 +524,5 @@ export function resolveAll(doc: MindDoc, dark: boolean): { palette: Palette; sty
     const color = ownBranchColor(f) ?? rb[(n + i) % rb.length];
     visit(f, 0, color, "floating");
   });
-  return { palette: p, styles, look };
+  return { palette: p, styles, look: "standard" };
 }

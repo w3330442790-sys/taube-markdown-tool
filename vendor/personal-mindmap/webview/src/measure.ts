@@ -1,4 +1,5 @@
 // 节点内容排版:文字换行、标记、标签、备注 / 链接图标 → 节点尺寸
+import type { TextAlign } from "../../src/core/types";
 import type { ResolvedStyle } from "../../src/core/theme";
 import { isRichText, parseRich, richPlainText } from "./rich";
 import { measureRichBox } from "./RichTopic";
@@ -8,6 +9,7 @@ export interface Metrics extends NodeSize {
   lines: string[];
   rich?: boolean;
   textH: number;
+  textAlign: TextAlign;
   extraY: number;
   extras: {text:string; kind:"note"|"callout"; y:number; h:number}[];
   lineHeight: number;
@@ -45,7 +47,11 @@ export interface Content {
   link?: string;
 }
 
-const MAX_TEXT_WIDTH = 260;
+export const TEXT_WIDTHS = { compact: 260, balanced: 420, wide: 580 } as const;
+export type TextWidthPreset = keyof typeof TEXT_WIDTHS;
+
+const NO_LINE_START = /^[，。！？；：、）】》」』〕〉”’％,.!?;:%)\]]/u;
+const NO_LINE_END = /[（【《「『〔〈“‘(\[]$/u;
 const ICON = 14;
 const GAP = 6;
 const LABEL_H = 18;
@@ -84,8 +90,14 @@ export function wrap(font: string, text: string, max: number): string[] {
           out.push(line.slice(0, lastSpace));
           line = line.slice(lastSpace + 1) + ch;
         } else {
-          out.push(line);
-          line = ch === " " ? "" : ch;
+          const tail = Array.from(line).at(-1) ?? "";
+          if ((NO_LINE_START.test(ch) || NO_LINE_END.test(tail)) && line.length > tail.length) {
+            out.push(line.slice(0, -tail.length));
+            line = tail + ch;
+          } else {
+            out.push(line);
+            line = ch === " " ? "" : ch;
+          }
         }
         lastSpace = -1;
       } else {
@@ -100,31 +112,26 @@ export function wrap(font: string, text: string, max: number): string[] {
 
 const cache = new WeakMap<object, { key: string; m: Metrics }>();
 
-/** 字体加载完成后加一,让缓存的尺寸失效重新测量 */
-let fontEpoch = 0;
-export function bumpFontEpoch(): void {
-  fontEpoch++;
-}
-
-export function measure(owner: object, c: Content, s: ResolvedStyle, placeholder: string): Metrics {
-  const key = [fontEpoch, s.maxWidth, s.textAlign, c.text, s.fontSize, s.bold, s.italic, s.fontFamily, s.shape, s.padX, s.padY, s.borderWidth, (c.markers ?? []).length, (c.labels ?? []).join("\u0001"), !!c.note, !!c.link, c.width, c.noteExpanded,c.noteWidth,c.noteHeight,c.noteMaxHeight, c.note, typeof c.callout === "string" ? c.callout : c.callout?.text].join("|");
+export function measure(owner: object, c: Content, s: ResolvedStyle, placeholder: string, widthPreset: number = TEXT_WIDTHS.balanced): Metrics {
+  const key = [widthPreset, s.maxWidth, s.textAlign, s.textAlignExplicit, c.text, s.fontSize, s.bold, s.italic, s.fontFamily, s.shape, s.padX, s.padY, s.borderWidth, (c.markers ?? []).length, (c.labels ?? []).join("\u0001"), !!c.note, !!c.link, c.width, c.noteExpanded,c.noteWidth,c.noteHeight,c.noteMaxHeight, c.note, typeof c.callout === "string" ? c.callout : c.callout?.text].join("|");
   const hit = cache.get(owner);
   if (hit && hit.key === key) return hit.m;
-  const m = compute(c, s, placeholder);
+  const m = compute(c, s, placeholder, widthPreset);
   cache.set(owner, { key, m });
   return m;
 }
 
-function compute(c: Content, s: ResolvedStyle, placeholder: string): Metrics {
+function compute(c: Content, s: ResolvedStyle, placeholder: string, widthPreset: number): Metrics {
   const font = fontOf(s);
-  const lineHeight = Math.round(s.fontSize * 1.4);
-  let maxW = c.width && Number.isFinite(c.width) ? Math.max(48, Math.min(1200,c.width)) : s.maxWidth && Number.isFinite(s.maxWidth) ? Math.max(48,Math.min(1200,s.maxWidth)) : (s.kind === "root" ? MAX_TEXT_WIDTH * 1.3 : MAX_TEXT_WIDTH);
+  let maxW = c.width && Number.isFinite(c.width) ? Math.max(48, Math.min(1200,c.width)) : s.maxWidth && Number.isFinite(s.maxWidth) ? Math.max(48,Math.min(1200,s.maxWidth)) : (s.kind === "root" ? widthPreset * 1.3 : widthPreset);
   const rich = isRichText(c.text);
   if(!c.width)maxW=Math.max(maxW,...parseRich(c.text).map(t=>t.width??0));
   const lines = wrap(font, rich ? richPlainText(parseRich(c.text)) : c.text || placeholder, maxW);
+  const lineHeight = Math.round(s.fontSize * (lines.length > 1 ? 1.55 : 1.4));
   const richBox = rich ? measureRichBox(c.text,font,lineHeight,maxW) : null;
   const textW = c.width ? maxW : Math.max(s.fontSize, richBox?.w ?? Math.max(...lines.map((l) => textWidth(font, l))));
   const textH = richBox?.h ?? lines.length * lineHeight;
+  const textAlign = s.textAlignExplicit || textH <= lineHeight + 1 ? s.textAlign : "left";
   const markerSize = Math.round(Math.max(16, Math.min(22, s.fontSize * 1.15)));
   const nMarkers = c.markers?.length ?? 0;
   const markersW = nMarkers ? nMarkers * markerSize + (nMarkers - 1) * 3 + GAP : 0;
@@ -169,7 +176,7 @@ function compute(c: Content, s: ResolvedStyle, placeholder: string): Metrics {
   h = Math.ceil(h);
 
   // 对齐:标记 + 文字 + 图标这一行、标签行在内容区里靠左 / 居中 / 靠右
-  const place = (inner: number) => padX + (s.textAlign === "left" ? 0 : s.textAlign === "right" ? contentW - inner : (contentW - inner) / 2);
+  const place = (inner: number) => padX + (textAlign === "left" ? 0 : textAlign === "right" ? contentW - inner : (contentW - inner) / 2);
   const rowX = place(rowW);
   const rowY = padY;
   return {
@@ -179,6 +186,7 @@ function compute(c: Content, s: ResolvedStyle, placeholder: string): Metrics {
     lines,
     rich,
     textH,
+    textAlign,
     extraY:padY,
     extras,
     lineHeight,

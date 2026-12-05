@@ -53,3 +53,12 @@ test("featured palettes remain distinct and readable in both Obsidian modes",()=
     assert.equal(new Set(previews).size,ids.length,"duplicate featured palettes in "+(dark?"dark":"light")+" mode");
   }
 });
+
+test("legacy hand-drawn maps use standard rendering while keeping their stored content",()=>{
+ const original:MindDoc={version:1,look:"hand",fillStyle:"dots",root:{id:"r",text:"中文重点",style:{fill:"#f5eee2"}}};
+ const snapshot=JSON.stringify(original);
+ const {look,styles}=resolveAll(original,false);
+ assert.equal(look,"standard");
+ assert.equal(styles.get("r")?.fill,"#f5eee2");
+ assert.equal(JSON.stringify(original),snapshot);
+});

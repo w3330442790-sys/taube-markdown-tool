@@ -15,6 +15,10 @@ export function isTopicColorFormat(format: InlineFormat): format is TopicColorFo
 export function paintTopicText(
   colors: readonly TopicTextColor[] | undefined, from: number, to: number, format: TopicColorFormat,
 ): TopicTextColor[] {
+  return setTopicTextColor(colors,from,to,format==="clear-color"?undefined:INLINE_COLORS[format]);
+}
+
+export function setTopicTextColor(colors: readonly TopicTextColor[] | undefined, from: number, to: number, color?: string): TopicTextColor[] {
   const next = (colors ?? []).flatMap(mark => {
     if (mark.to <= from || mark.from >= to) return [mark];
     const parts: TopicTextColor[] = [];
@@ -22,7 +26,7 @@ export function paintTopicText(
     if (mark.to > to) parts.push({ ...mark, from: to });
     return parts;
   });
-  if (format !== 'clear-color') next.push({ from, to, color: INLINE_COLORS[format] });
+  if (color) next.push({ from, to, color:color.toLowerCase() });
   return next.sort((a, b) => a.from - b.from).reduce<TopicTextColor[]>((merged, mark) => {
     const last = merged.at(-1);
     if (last?.to === mark.from && last.color === mark.color) {
@@ -54,4 +58,19 @@ export function rebaseTopicColors(
     return [];
   }).filter(mark => mark.from < mark.to);
   return next.length ? next : undefined;
+}
+
+export function selectedTopicColor(
+  colors: readonly TopicTextColor[] | undefined, from: number, to: number, base?: string,
+): string | undefined | null {
+  const used = new Set<string | undefined>();
+  let covered = from;
+  for (const range of colors ?? []) {
+    if (!range || typeof range.color!=="string" || range.to <= from || range.from >= to) continue;
+    if (range.from > covered) used.add(base?.toLowerCase());
+    used.add(range.color.toLowerCase());
+    covered = Math.max(covered, range.to);
+  }
+  if (covered < to) used.add(base?.toLowerCase());
+  return used.size > 1 ? null : used.values().next().value;
 }

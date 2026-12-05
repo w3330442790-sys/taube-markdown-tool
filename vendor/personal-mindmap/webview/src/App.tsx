@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
-import { docLook, parse, serialize, type ParseError } from "../../src/core/doc";
+import { parse, serialize, type ParseError } from "../../src/core/doc";
 import * as ops from "../../src/core/ops";
 import { deleteOnly, splitIntoChildren, projectView, setFoldLevel, resizeRange, isAnswer, isQuestion, topicNotePreview } from "../../src/core/fusion-ops";
 import { hasMarkdownAssets, MARKDOWN_TABLE_TEMPLATE } from "../../src/core/markdown-assets";
@@ -9,8 +9,8 @@ import { OpError } from "../../src/core/ops";
 import { getTopic, indexDoc, subtreeIds } from "../../src/core/query";
 import { markdownLosses, toMarkdown } from "../../src/core/markdown";
 import { clipboardTopics } from '../../src/fusion/clipboard';
-import { applyInlineFormat, type InlineFormat } from "../../src/core/inline-format";
-import { isTopicColorFormat, paintTopicText, rebaseTopicColors, type TopicTextColor } from "../../src/core/topic-text-color";
+import { applyInlineFormat, INLINE_COLORS, type InlineFormat } from "../../src/core/inline-format";
+import { rebaseTopicColors, selectedTopicColor, setTopicTextColor, type TopicTextColor } from "../../src/core/topic-text-color";
 import { convertPrimaryLevelKind } from '../../src/fusion/markdown';
 import { setImageWidth } from '../../vendor/gogoga/src/inline';
 import { relationshipGeom } from "../../src/core/layout/geometry";
@@ -21,15 +21,14 @@ import { buildScene } from "./scene";
 import type { TopicTextMarks } from '../../src/fusion/text-marks';
 import { Canvas, zoomAt, type CanvasApi, type DropTarget, type Viewport } from "./Canvas";
 import { Toolbar } from "./Toolbar";
-import { TopicFormatBar } from "./TopicFormatBar";
+import { TopicFormatBar, type TextColorControl } from "./TopicFormatBar";
 import { Laser } from "./Laser";
 import { SearchBar, type SearchMode } from "./Search";
 import { ContextMenu } from "./ContextMenu";
 import { FormatPanel } from "./FormatPanel";
 import { Outline } from "./Outline";
 import { prepareSvg, svgToPdfBase64, svgToPngBase64 } from "./export";
-import { handFontCss, loadHandFonts } from "./handFonts";
-import { bumpFontEpoch } from "./measure";
+import { TEXT_WIDTHS, type TextWidthPreset } from "./measure";
 import { setLang, t } from "./i18n";
 import { Icon } from "./icons";
 
@@ -43,7 +42,11 @@ export interface Editing {
 export type ExportFormat = "png" | "svg" | "md" | "pdf";
 
 /** 给工具栏 / 格式面板 / 大纲用的操作集合 */
+export interface OutlineColorSelection {id:string;value:string;from:number;to:number;field:HTMLTextAreaElement}
+
 export interface Actions {
+  textColor: TextColorControl;
+  setOutlineColorSelection(range:OutlineColorSelection|null):void;
   doc: MindDoc;
   selection: string[];
   readOnly: boolean;
@@ -75,6 +78,7 @@ export interface Actions {
 export interface ViewPrefs {
   showBranches: boolean;
   showRelationships: boolean;
+  textWidth: TextWidthPreset;
 }
 
 function detectDark(): boolean {
@@ -127,7 +131,17 @@ export function App({ host }: { host: Host }) {
   const [selection, setSelectionState] = useState<string[]>(host.initialState?.selection ?? []);
   const selRef = useRef<string[]>(host.initialState?.selection ?? []);
   const [editing, setEditingState] = useState<Editing | null>(null);
-  const [hasTextSelection, setHasTextSelection] = useState(false);
+  const [textSelection,setTextSelection]=useState<{from:number;to:number}|null>(null);
+  const [outlineSelection,setOutlineColorSelection]=useState<OutlineColorSelection|null>(null);
+  const [lastTextColor,setLastTextColor]=useState(()=>{
+    const saved=localStorage.getItem("wmind-last-inline-color")??"";
+    if(/^#[0-9a-f]{6}$/i.test(saved))return saved.toLowerCase();
+    return INLINE_COLORS[saved as keyof typeof INLINE_COLORS]??INLINE_COLORS.red;
+  });
+  const rememberSelection=(field:HTMLTextAreaElement)=>{
+    const from=field.selectionStart,to=field.selectionEnd;
+    setTextSelection(old=>from===to?null:old?.from===from&&old.to===to?old:{from,to});
+  };
   const editingRef = useRef<Editing | null>(null);
   const [view, setView] = useState<"map" | "outline">("map");
   const [laser, setLaser] = useState(false);
@@ -136,12 +150,17 @@ export function App({ host }: { host: Host }) {
   const [prefs, setPrefsState] = useState<ViewPrefs>(() => ({
     showBranches: localStorage.getItem("wmind-branches") !== "0",
     showRelationships: localStorage.getItem("wmind-relationships") !== "0",
+    textWidth: (() => {
+      const stored=localStorage.getItem("wmind-text-width");
+      return stored==="compact"||stored==="wide"?stored:"balanced";
+    })(),
   }));
   const setPrefs = (p: Partial<ViewPrefs>) =>
     setPrefsState((old) => {
       const next = { ...old, ...p };
       localStorage.setItem("wmind-branches", next.showBranches ? "1" : "0");
       localStorage.setItem("wmind-relationships", next.showRelationships ? "1" : "0");
+      localStorage.setItem("wmind-text-width",next.textWidth);
       return next;
     });
   const [search, setSearch] = useState<{ mode: SearchMode; n: number } | null>(null);
@@ -183,45 +202,19 @@ export function App({ host }: { host: Host }) {
     setSelectionState(ids);
   };
   const setEditing = (e: Editing | null) => {
-    if(e?.id!==editingRef.current?.id)setHasTextSelection(false);
+    if(e?.id!==editingRef.current?.id)setTextSelection(null);
     editingRef.current = e;
     setEditingState(e);
   };
 
   useEffect(() => { host.onViewState?.({viewport,selection,locked,showHidden,notesExpanded:showNotes,calloutsHidden:!showCallouts,noteCards,outlineOpen:outlineDock}); }, [viewport,selection,locked,showHidden,showNotes,showCallouts,noteCards,outlineDock]);
 
-  // 手绘字体:文档里出现新字符时加载对应分片,加载完重新排版
-  const hand = !!doc && docLook(doc) === "hand";
-  const [fontTick, setFontTick] = useState(0);
-  const [fontsPending, setFontsPending] = useState(false);
-  const fontsSeen = useRef(false);
-  useEffect(() => {
-    if (!doc || !hand) return;
-    let live = true;
-    const chars = [...new Set(JSON.stringify(doc) + t("emptyText") + t("newSummary"))].join("");
-    if (!fontsSeen.current) setFontsPending(true);
-    const timer = window.setTimeout(() => live && setFontsPending(false), 1500);
-    loadHandFonts(chars).then((changed) => {
-      // 即使文档已经变了,新分片也已加载,照样要让排版失效
-      if (changed) {
-        bumpFontEpoch();
-        setFontTick((n) => n + 1);
-      }
-      fontsSeen.current = true;
-      if (live) setFontsPending(false);
-    });
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [doc, hand]);
-
   const viewDoc = useMemo(() => doc ? projectView(doc,{focusId,hidden,showHidden,studyMode,revealed,showNotes,showCallouts,folds,noteCards,noteMaxWidth:host.editorSettings?.noteMaxWidth,noteMaxHeight:host.editorSettings?.noteMaxHeight}) : null,[doc,focusId,hidden,showHidden,studyMode,revealed,showNotes,showCallouts,folds,noteCards]);
   const scene = useMemo(() => {
     if(!viewDoc)return null;
     const restore=registerRichRenderer({renderMath:host.renderMath,resolveImage:host.resolveResource,renderPdfCrop:host.renderPdfCrop,renderMarkdown:host.renderMarkdown});
-    try{return buildScene(viewDoc,dark,host.editorSettings,textMarks);}finally{restore();}
-  }, [viewDoc, dark, fontTick, textMarks]);
+    try{return buildScene(viewDoc,dark,{...host.editorSettings,textWidth:TEXT_WIDTHS[prefs.textWidth]},textMarks);}finally{restore();}
+  }, [viewDoc, dark, prefs.textWidth, textMarks]);
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
 
@@ -376,7 +369,7 @@ export function App({ host }: { host: Host }) {
       el.focus({ preventScroll: true });
       if (selectAll) el.select();
       else el.setSelectionRange(el.value.length, el.value.length);
-      setHasTextSelection(el.selectionStart!==el.selectionEnd);
+      rememberSelection(el);
     });
     reveal(id);
   };
@@ -601,8 +594,7 @@ export function App({ host }: { host: Host }) {
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
     const world = rootRef.current?.querySelector(".wm-world") as SVGGElement | null;
     if (!world) return;
-    const fontCss = s.look === "hand" ? await handFontCss(world.textContent ?? "") : "";
-    const { svg, w, h } = await prepareSvg(world, s.palette.background, fontCss);
+    const { svg, w, h } = await prepareSvg(world, s.palette.background);
     if (format === "svg") host.post({ type: "export", format, data: svg, encoding: "utf8", defaultName: `${name}.svg` });
     else if (format === "pdf") host.post({ type: "export", format, data: await svgToPdfBase64(svg,w,h), encoding: "base64", defaultName: `${name}-思维导图.pdf` });
     else host.post({ type: "export", format, data: await svgToPngBase64(svg, w, h, 2), encoding: "base64", defaultName: `${name}.png`, copy });
@@ -636,21 +628,13 @@ export function App({ host }: { host: Host }) {
   const formatTopicSelection=(format:InlineFormat)=>{
     const current=editingRef.current,editor=captureRef.current;
     if(!current||!editor||readOnly||composing.current||editor.selectionStart===editor.selectionEnd)return;
-    if (isTopicColorFormat(format)) {
-      const d = docRef.current;
-      const topic = d && getTopic(d, current.id);
-      if (!topic) return;
-      const colors = current.textColors ?? rebaseTopicColors(topic.text, current.value, topic.textColors);
-      setEditing({...current,textColors:paintTopicText(colors,editor.selectionStart,editor.selectionEnd,format)});
-      return;
-    }
     const result=applyInlineFormat(current.value,editor.selectionStart,editor.selectionEnd,format,true);
     if(result.text===current.value&&result.start===editor.selectionStart&&result.end===editor.selectionEnd)return;
     setEditing({...current,value:result.text,textColors:current.textColors && (rebaseTopicColors(current.value,result.text,current.textColors)??[])});setLinkChoices(null);
     requestAnimationFrame(()=>{
       if(editingRef.current?.id!==current.id||captureRef.current!==editor)return;
       editor.focus();editor.setSelectionRange(result.start,result.end);
-      setHasTextSelection(result.start!==result.end);
+      rememberSelection(editor);
     });
   };
 
@@ -1021,10 +1005,61 @@ export function App({ host }: { host: Host }) {
     if(command==="answer"){const markers=tp.markers??[];commit(ops.updateTopic(d,id,{markers:markers.includes("🙈")?markers.filter(m=>m!=="🙈"):[...markers,"🙈"]}));return;}
   };
 
+
+  const outlineRange=outlineSelection?.id===selection[0]?outlineSelection:null;
+  const mapRange=editing&&textSelection&&editing.id===selection[0]?{id:editing.id,value:editing.value,...textSelection}:null;
+  const colorRange=mapRange??outlineRange;
+  const colorTopic=doc&&getTopic(doc,colorRange?.id??selection[0]);
+  const coloring=mapRange&&editing?.textColors
+    ? editing.textColors
+    : colorTopic&&colorRange
+      ? rebaseTopicColors(colorTopic.text,colorRange.value,colorTopic.textColors)
+      : colorTopic?.textColors;
+  const colorValue=colorTopic
+    ? selectedTopicColor(coloring,colorRange?.from??0,colorRange?.to??colorTopic.text.length,colorTopic.style?.textColor)
+    : undefined;
+  const textColor:TextColorControl={
+    selecting:!!colorRange,
+    last:lastTextColor,
+    value:colorValue,
+    apply(value){
+      const current=docRef.current;
+      if(!current||readOnly||composing.current)return;
+      if(value){
+        setLastTextColor(value);
+        const preset=Object.entries(INLINE_COLORS).find(([,color])=>color===value);
+        localStorage.setItem("wmind-last-inline-color",preset?.[0]??value);
+      }
+      if(colorRange&&colorTopic){
+        const colors=setTopicTextColor(coloring,colorRange.from,colorRange.to,value);
+        if(mapRange&&editingRef.current?.id===mapRange.id){
+          setEditing({...editingRef.current,textColors:colors});
+          const field=captureRef.current;
+          if(field&&field.ownerDocument.activeElement!==field){
+            field.focus({preventScroll:true});
+            field.setSelectionRange(colorRange.from,colorRange.to);
+          }
+        }else if(outlineRange){
+          commit(ops.updateTopic(current,colorRange.id,{text:colorRange.value,textColors:colors.length?colors:undefined}));
+          if(outlineRange.field.ownerDocument.activeElement!==outlineRange.field){
+            outlineRange.field.focus({preventScroll:true});
+            outlineRange.field.setSelectionRange(colorRange.from,colorRange.to);
+          }
+        }
+        return;
+      }
+      const ids=selectedTopics();
+      if(!ids.length)return;
+      const styled=ops.setStyle(current,ids,{textColor:value});
+      commit(ops.updateTopic(styled,ids,{textColors:undefined}));
+    },
+  };
   const actions: Actions | null = doc
     ? {
         doc,
         selection,
+        textColor,
+        setOutlineColorSelection,
         readOnly,
         dark,
         apply: (fn, select) => {
@@ -1082,13 +1117,14 @@ export function App({ host }: { host: Host }) {
       edStyle = {
         left: box.x * v.k + v.x,
         top: box.y * v.k + v.y,
+        width: box.w * v.k,
         minWidth: box.w * v.k,
         minHeight: box.h * v.k,
         fontFamily: st.fontFamily,
         fontSize: st.fontSize * v.k,
         fontWeight: st.bold ? 600 : 400,
         fontStyle: st.italic ? "italic" : undefined,
-        lineHeight: 1.4,
+        lineHeight: `${(scene.metrics.get(targetId)?.lineHeight ?? st.fontSize*1.4)*v.k}px`,
         textAlign: st.textAlign,
         padding: `${st.padY * v.k}px ${st.padX * v.k}px`,
         color: st.fill === "none" ? st.textColor : st.textColor,
@@ -1177,7 +1213,6 @@ export function App({ host }: { host: Host }) {
               showRelationships={prefs.showRelationships}
               matches={found.ids}
               currentMatch={found.current}
-              pending={hand && fontsPending}
               settings={host.editorSettings}
               onStudyReveal={studyMode ? (id) => { const topic=getTopic(doc,id);if(topic&&(isAnswer(topic)||isQuestion(topic)))revealStudy(id); } : undefined}
             />
@@ -1246,12 +1281,12 @@ export function App({ host }: { host: Host }) {
           <textarea
             ref={captureRef}
             className={"wm-editor" + (editing ? " wm-editing" : "")}
-            style={edStyle}
+            style={{...edStyle,"--wm-selected-ink":mapRange?colorValue??undefined:undefined} as React.CSSProperties}
             value={editing ? editing.value : ""}
             spellCheck={false}
             aria-label="topic text"
-            onSelect={e=>setHasTextSelection(e.currentTarget.selectionStart!==e.currentTarget.selectionEnd)}
-            onPointerUp={e=>setHasTextSelection(e.currentTarget.selectionStart!==e.currentTarget.selectionEnd)}
+            onSelect={e=>rememberSelection(e.currentTarget)}
+            onPointerUp={e=>rememberSelection(e.currentTarget)}
             onCompositionStart={() => {
               composing.current = true;
               if (!editingRef.current && targetId && !readOnly) setEditing({ id: targetId, value: "", selectAll: false });
@@ -1292,13 +1327,14 @@ export function App({ host }: { host: Host }) {
                 commitEdit(getTopic(doc, editingRef.current.id) ? "child" : undefined);
               }
             }}
-            onBlur={() => {
+            onBlur={e => {
+              if (e.relatedTarget?.closest("[data-wm-text-color]")) return;
               setLinkChoices(null);
               if (editingRef.current) commitEdit();
             }}
           />
-          {editing&&hasTextSelection&&!linkChoices&&view==="map"&&!readOnly&&getTopic(doc,editing.id)&&(
-            <TopicFormatBar key={editing.id} editor={captureRef} apply={formatTopicSelection} />
+          {editing&&textSelection&&!linkChoices&&view==="map"&&!readOnly&&getTopic(doc,editing.id)&&(
+            <TopicFormatBar key={editing.id} editor={captureRef} apply={formatTopicSelection} color={textColor} />
           )}
           {linkChoices&&editing&&<div role="listbox" aria-label="链接到笔记" style={{position:'absolute',zIndex:110,left:edStyle.left,top:typeof edStyle.top==='number'?edStyle.top+48:80,maxHeight:240,overflow:'auto',minWidth:220,background:scene.palette.background,border:'1px solid #888',borderRadius:8,padding:6}}>{linkChoices.items.map((choice,index)=><button key={choice} role="option" aria-selected={index===linkChoices.index} style={{display:'block',width:'100%',padding:8,background:index===linkChoices.index?'#6484ff33':'transparent',color:scene.palette.text,border:0,textAlign:'left'}} onPointerDown={event=>{event.preventDefault();insertLinkChoice(choice);}}>{choice}</button>)}</div>}
           {view === "map" && (

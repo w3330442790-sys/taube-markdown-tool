@@ -119,7 +119,7 @@ function appendTokens(el:HTMLElement, tokens:RichToken[], env:RichEnvironmentVal
     el.append(child);
   }
 }
-export const richCss = (font:string,lineHeight:number,align:string):CSSProperties => ({font,lineHeight:`${lineHeight}px`,textAlign:align as CSSProperties["textAlign"],whiteSpace:"pre-wrap",overflowWrap:"anywhere",wordBreak:"normal",margin:0,padding:0,boxSizing:"border-box"});
+export const richCss = (font:string,lineHeight:number,align:string):CSSProperties => ({font,lineHeight:`${lineHeight}px`,textAlign:align as CSSProperties["textAlign"],whiteSpace:"pre-wrap",lineBreak:"strict",overflowWrap:"anywhere",wordBreak:"normal",margin:0,padding:0,boxSizing:"border-box"});
 export function fillRichElement(el:HTMLElement,text:string,env:RichEnvironmentValue = {}):void {
   el.replaceChildren(); appendTokens(el,parseRich(text),{...host,...env});
 }

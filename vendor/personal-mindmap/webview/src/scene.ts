@@ -19,7 +19,7 @@ export interface Scene {
   ranges: Map<string, { owner: Topic; kind: "summaries" | "boundaries"; range: Range }>;
 }
 
-export function buildScene(doc: MindDoc, dark: boolean, settings:{fontScale?:number;spacingScale?:number} = {},
+export function buildScene(doc: MindDoc, dark: boolean, settings:{fontScale?:number;spacingScale?:number;textWidth?:number} = {},
   textMarks?: ReadonlyMap<string,TopicTextMarks>): Scene {
   const { palette, styles, look } = resolveAll(doc, dark);
   const fontScale=Number.isFinite(settings.fontScale)?Math.max(.5,Math.min(3,settings.fontScale!/100)):1;
@@ -35,14 +35,16 @@ export function buildScene(doc: MindDoc, dark: boolean, settings:{fontScale?:num
     const placeholder = t("emptyText");
     const text = topicDisplayText(tp, textMarks?.get(tp.id));
     if(text!==tp.text)markedText.set(tp.id,text);
-    const m = measure(tp, text===tp.text ? tp : {...tp,text}, st, placeholder);
+    const m = measure(tp, text===tp.text ? tp : {...tp,text}, st, placeholder, settings.textWidth);
+    if (m.textAlign !== st.textAlign) styles.set(tp.id, {...st, textAlign:m.textAlign});
     metrics.set(tp.id, m);
     sizes.set(tp.id, m);
     for (const s of tp.summaries ?? []) {
       ranges.set(s.id, { owner: tp, kind: "summaries", range: s });
       const ss = styles.get(s.id);
       if (!ss) continue;
-      const sm = measure(s, { text: s.text ?? "",width:typeof s.width==="number"?s.width:undefined }, ss, t("newSummary"));
+      const sm = measure(s, { text: s.text ?? "",width:typeof s.width==="number"?s.width:undefined }, ss, t("newSummary"), settings.textWidth);
+      if (sm.textAlign !== ss.textAlign) styles.set(s.id, {...ss, textAlign:sm.textAlign});
       metrics.set(s.id, sm);
       sizes.set(s.id, sm);
     }
