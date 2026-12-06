@@ -28,18 +28,48 @@ export function addFontColorPicker(
     onPick: (color: string) => void | Promise<void>,
     options: { compact?: boolean } = {},
 ) {
-    const picker = parent.createEl('details', { cls: `sidenote-font-picker${options.compact ? ' sidenote-font-picker-compact' : ''}` });
+    const toolbar = options.compact ? parent : null;
+    const group = toolbar ? parent.createDiv('sidenote-font-picker-compact') : parent;
+    const apply = toolbar ? group.createEl('button', { cls: 'sidenote-font-apply', attr: { type: 'button' } }) : null;
+    const picker = group.createEl('details', { cls: 'sidenote-font-picker' });
     const toggle = picker.createEl('summary', {
-        attr: { 'aria-label': '文字颜色色板', title: options.compact ? '文字颜色' : '文字颜色色板' },
+        attr: { 'aria-label': '文字颜色色板', title: '文字颜色色板' },
     });
-    if (!options.compact) toggle.createSpan({ text: '文字颜色' });
-    toggle.createSpan({ cls: 'sidenote-font-caret', text: '▾' });
+    if (!toolbar) toggle.createSpan({ text: '文字颜色' });
+    toggle.createSpan({ cls: 'sidenote-font-caret', text: '▾', attr: { 'aria-hidden': 'true' } });
     const palette = picker.createDiv('sidenote-font-palette');
     const swatches: HTMLButtonElement[] = [];
+    const positionPalette = () => {
+        if (!toolbar || !picker.open) return;
+        const viewport = toolbar.ownerDocument.defaultView;
+        if (!viewport) return;
+        const visual = viewport.visualViewport;
+        const margin = 8;
+        const gap = 4;
+        const left = (visual?.offsetLeft ?? 0) + margin;
+        const top = (visual?.offsetTop ?? 0) + margin;
+        const right = left + (visual?.width ?? viewport.innerWidth) - margin * 2;
+        const bottom = top + (visual?.height ?? viewport.innerHeight) - margin * 2;
+        const rect = toolbar.getBoundingClientRect();
+        palette.style.maxWidth = `${Math.max(0, right - left)}px`;
+        const above = rect.top - top - gap;
+        const below = bottom - rect.bottom - gap;
+        const placeBelow = above < palette.scrollHeight + 2 && below > above;
+        palette.classList.toggle('sidenote-font-palette-below', placeBelow);
+        palette.style.maxHeight = `${Math.max(0, Math.floor(placeBelow ? below : above))}px`;
+        const paletteLeft = Math.min(Math.max(rect.left + 4, left), right - palette.offsetWidth);
+        palette.style.left = `${paletteLeft - rect.left - toolbar.clientLeft}px`;
+    };
+    if (toolbar) picker.addEventListener('toggle', positionPalette);
     const setColor = (color: string) => {
         if (!/^#[0-9a-f]{6}$/i.test(color)) return;
         const key = color.toLowerCase();
-        toggle.style.setProperty('--sidenote-font-sample', key);
+        (apply ?? toggle).style.setProperty('--sidenote-font-sample', key);
+        if (apply) {
+            const name = '应用上次文字颜色 ' + key;
+            apply.title = name;
+            apply.setAttribute('aria-label', name);
+        }
         custom.value = key;
         for (const swatch of swatches) swatch.setAttribute('aria-pressed', String(swatch.dataset.color === key));
     };
@@ -65,6 +95,7 @@ export function addFontColorPicker(
     const label = palette.createEl('label', { cls: 'sidenote-font-custom', text: '其他文字颜色' });
     const custom = label.createEl('input', { attr: { type: 'color', 'aria-label': '选择自定义文字颜色' } });
     custom.onchange = () => { void pick(custom.value); };
+    if (apply) apply.onclick = () => { void pick(custom.value); };
     setColor(initialColor);
-    return { picker, setColor };
+    return { picker, setColor, positionPalette };
 }

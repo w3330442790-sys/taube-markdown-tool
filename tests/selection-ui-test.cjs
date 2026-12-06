@@ -11,7 +11,7 @@ fs.writeFileSync(path.join(root, 'artifacts/main-selection-test.ts'), source + '
 esbuild.buildSync({ entryPoints: [path.join(__dirname, 'selection-ui-entry.ts')], bundle: true, outfile: path.join(root, 'artifacts/selection-ui.bundle.js'), platform: 'browser', external: ['buffer'], alias: { obsidian: path.join(__dirname, 'obsidian-mock.ts') }, logLevel: 'warning' });
 const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8') + fs.readFileSync(path.join(root, 'styles-selection.css'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'artifacts/selection-ui.bundle.js'), 'utf8');
-const server = http.createServer((req,res) => { res.setHeader('Content-Type','text/html'); res.end('<!doctype html><meta charset="utf-8"><style>body{font:16px Arial;padding:80px}.cm-editor{width:700px;height:300px;border:1px solid #ccc}button{min-width:28px;min-height:28px}</style><style>' + css + '</style><script>' + js.replace(/<\/script/gi, '<\\/script') + '</script>'); });
+const server = http.createServer((req,res) => { res.setHeader('Content-Type','text/html'); res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font:16px Arial;padding:80px}.cm-editor{width:700px;height:300px;border:1px solid #ccc}button{min-width:28px;min-height:28px}</style><style>' + css + '</style><script>' + js.replace(/<\/script/gi, '<\\/script') + '</script>'); });
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', headless:true });
@@ -31,6 +31,11 @@ const server = http.createServer((req,res) => { res.setHeader('Content-Type','te
     assert.equal(await toolbar.getByText('标准色',{exact:true}).isVisible(),true);
     await toolbar.getByRole('button',{name:'文字颜色 #4472c4',exact:true}).click();
     await page.waitForFunction(() => window.selectionPlugin.comments[0].markType === 'text-color' && window.selectionPlugin.comments[0].color === '#4472c4');
+    await page.reload();
+    await page.evaluate(() => window.selectionSetup());
+    await toolbar.getByRole('button', { name:'应用上次文字颜色 #4472c4', exact:true }).click({ timeout: 3000 });
+    await page.waitForFunction(() => window.selectionPlugin.comments[0].color === '#4472c4');
+    assert.equal(await toolbar.locator('.sidenote-font-palette:visible').count(), 0);
     await page.evaluate(() => window.openSelectionTools());
     await toolbar.getByRole('button',{name:'下划线',exact:true}).click();
     assert.deepEqual(await page.evaluate(() => ({markType:window.selectionPlugin.comments[0].markType,color:window.selectionPlugin.comments[0].color})), {markType:'underline',color:'#ffc800'});
@@ -65,6 +70,45 @@ const server = http.createServer((req,res) => { res.setHeader('Content-Type','te
     const box = await toolbar.boundingBox(); assert.ok(box.width <= 359, JSON.stringify(box));
     assert.ok(box.x >= 0 && box.x + box.width <= 375, JSON.stringify(box));
     await page.evaluate(() => window.selectionCM.destroy()); assert.equal(await toolbar.count(),0);
-    console.log('PASS selection toolbar preset and custom highlights, foreground red, clear preserving annotation, explicit entry, Escape, narrow viewport and cleanup');
+    const tablet = await browser.newPage({ viewport: { width: 900, height: 480 }, hasTouch: true, isMobile: true });
+    await tablet.goto(`http://127.0.0.1:${server.address().port}`);
+    await tablet.evaluate(() => {
+      document.body.classList.add('is-mobile');
+      document.body.style.padding = '20px';
+      window.selectionSetup();
+      window.openSelectionTools();
+    });
+    await tablet.addStyleTag({ content: 'body.is-mobile button:not(.clickable-icon) {height:44px; min-width:44px;}' });
+    const tabletToolbar = tablet.getByRole('toolbar', { name:'文字工具栏' });
+    const arrow = tabletToolbar.getByLabel('文字颜色色板', { exact: true });
+    const tabletPalette = tabletToolbar.locator('.sidenote-font-palette');
+    await arrow.tap();
+    await tablet.waitForFunction(() => document.querySelector('.sidenote-font-palette')?.style.maxHeight);
+    const tabletBox = await tabletToolbar.boundingBox();
+    const paletteBox = await tabletPalette.boundingBox();
+    assert.ok(paletteBox.y >= tabletBox.y + tabletBox.height && paletteBox.y + paletteBox.height <= 472, JSON.stringify({tabletBox, paletteBox}));
+    const firstSwatch = tabletPalette.getByRole('button', { name:'文字颜色 #ffffff', exact:true });
+    const secondSwatch = tabletPalette.getByRole('button', { name:'文字颜色 #000000', exact:true });
+    const firstBox = await firstSwatch.boundingBox();
+    const secondBox = await secondSwatch.boundingBox();
+    assert.ok(Math.abs(firstBox.width - firstBox.height) < 1 && firstBox.x + firstBox.width < secondBox.x, JSON.stringify({firstBox, secondBox}));
+    assert.equal(await firstSwatch.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+    assert.equal(await secondSwatch.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
+    await tablet.setViewportSize({ width: 900, height: 265 });
+    await tablet.waitForFunction(() => {
+      const palette = document.querySelector('.sidenote-font-palette');
+      return palette.getBoundingClientRect().bottom <= 258 && palette.scrollHeight > palette.clientHeight;
+    });
+    const standardColors = tabletPalette.getByRole('group', { name:'标准色', exact:true });
+    await standardColors.getByRole('button', {name:'文字颜色 #0070c0', exact:true}).tap();
+    await tablet.waitForFunction(() => window.selectionPlugin.comments[0].color === '#0070c0');
+    await tablet.evaluate(() => window.openSelectionTools());
+    await arrow.tap();
+    await tabletPalette.getByLabel('选择自定义文字颜色', { exact: true }).fill('#27558a');
+    await tablet.waitForFunction(() => window.selectionPlugin.comments[0].color === '#27558a');
+    await tablet.evaluate(() => window.openSelectionTools());
+    await tabletToolbar.getByRole('button', { name:'应用上次文字颜色 #27558a', exact:true }).tap();
+    await tablet.close();
+    console.log('PASS selection toolbar, remembered font color, compact tablet palette, narrow viewport and cleanup');
   } finally { await browser.close(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode=1; server.close(); });

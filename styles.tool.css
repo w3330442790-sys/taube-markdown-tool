@@ -1986,34 +1986,69 @@ body.mt-drag-cursor * { cursor: grabbing !important; }
 .sidenote-font-picker > summary::-webkit-details-marker {
     display: none;
 }
-.sidenote-font-picker > summary::before {
+.sidenote-font-picker > summary::before,
+.sidenote-font-picker-compact > .sidenote-font-apply::before {
     content: 'A';
     display: inline-block;
     font-weight: 700;
     border-bottom: 3px solid var(--sidenote-font-sample, #dc2626);
 }
-.sidenote-font-picker-compact > summary {
-    justify-content: center;
-    width: 40px;
-    padding: 6px 0;
+.sidenote-font-picker-compact {
+    display: flex;
+    align-items: center;
+    flex: none;
 }
-.sidenote-font-picker-compact > summary::before {
-    margin-right: 1px;
+.sidenote-font-picker-compact > .sidenote-font-picker > summary::before {
+    content: none;
+}
+.sidenote-selection-toolbar .sidenote-font-picker-compact > button.sidenote-font-apply,
+.sidenote-font-picker-compact > .sidenote-font-picker > summary {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    height: 32px;
+    min-height: 0;
+    padding: 0;
+}
+.sidenote-selection-toolbar .sidenote-font-picker-compact > button.sidenote-font-apply {
+    width: 32px;
+    min-width: 0;
+    border: 0;
+    border-radius: 4px 0 0 4px;
+    background: transparent;
+    color: var(--text-normal);
+    box-shadow: none;
+}
+.sidenote-font-picker-compact > .sidenote-font-picker > summary {
+    width: 22px;
+    border-inline-start: 1px solid var(--background-modifier-border);
+    border-radius: 0 4px 4px 0;
+}
+@media (pointer: coarse) {
+    .sidenote-selection-toolbar .sidenote-font-picker-compact > button.sidenote-font-apply,
+    .sidenote-font-picker-compact > .sidenote-font-picker > summary {
+        height: 36px;
+    }
+    .sidenote-font-picker-compact > .sidenote-font-picker > summary {
+        width: 30px;
+    }
 }
 .sidenote-font-caret {
     font-size: 10px;
     line-height: 1;
     opacity: .75;
 }
-.sidenote-font-picker > summary:hover, .sidenote-font-picker[open] > summary {
+.sidenote-font-picker > summary:hover, .sidenote-font-picker[open] > summary,
+.sidenote-selection-toolbar .sidenote-font-picker-compact > button.sidenote-font-apply:hover {
     background: var(--background-modifier-hover);
 }
 .sidenote-font-palette {
     box-sizing: border-box;
-    width: min(266px, calc(100vw - 32px));
+    width: min(250px, calc(100vw - 16px));
     max-height: min(275px, 45vh);
     overflow: auto;
-    padding: 8px;
+    padding: 6px;
     border: 1px solid var(--background-modifier-border);
     border-radius: 6px;
     background: var(--background-primary);
@@ -2021,18 +2056,20 @@ body.mt-drag-cursor * { cursor: grabbing !important; }
 }
 .sidenote-selection-toolbar:has(.sidenote-font-picker[open]) {
     overflow: visible;
+    animation: none;
 }
 .sidenote-selection-toolbar .sidenote-font-palette {
     position: absolute;
-    inset-inline-start: 4px;
     bottom: calc(100% + 4px);
+    overflow-x: hidden;
+    overscroll-behavior: contain;
 }
-.sidenote-selection-toolbar.sidenote-toolbar-bottom .sidenote-font-palette {
+.sidenote-selection-toolbar .sidenote-font-palette-below {
     top: calc(100% + 4px);
     bottom: auto;
 }
 .sidenote-font-palette-title {
-    padding: 3px 4px;
+    padding: 2px 4px;
     font-size: var(--font-ui-small, 12px);
     color: var(--text-muted);
     background: var(--background-secondary);
@@ -2041,12 +2078,15 @@ body.mt-drag-cursor * { cursor: grabbing !important; }
     display: grid;
     grid-template-columns: repeat(10, minmax(0, 1fr));
     gap: 3px;
-    padding: 5px 0;
+    padding: 3px 0;
 }
-.sidenote-font-swatch-grid .sidenote-font-swatch {
+.sidenote-font-palette .sidenote-font-swatch-grid > button.sidenote-font-swatch {
     box-sizing: border-box;
+    display: block;
+    width: 100%;
     height: auto;
     aspect-ratio: 1;
+    align-self: start;
     padding: 0;
     min-width: 0;
     min-height: 0;

@@ -12,7 +12,11 @@ w.selectionSetup = (auto = true) => {
     const note = new TFile('selection.md');
     const markdown = new MarkdownView(); markdown.file = note;
     const leaf = { view: markdown };
-    const app: any = { workspace: { getActiveFile: () => note, iterateAllLeaves: (fn: any) => fn(leaf), getLeavesOfType: () => [] } };
+    const app: any = {
+        workspace: { getActiveFile: () => note, iterateAllLeaves: (fn: any) => fn(leaf), getLeavesOfType: () => [] },
+        loadLocalStorage: (key: string) => JSON.parse(localStorage.getItem(key) ?? 'null'),
+        saveLocalStorage: (key: string, value: unknown) => localStorage.setItem(key, JSON.stringify(value)),
+    };
     const plugin: any = new SideNote(app, { id: 'side-comments-origin' });
     plugin.toolSettings = { enableSelectionToolbar: auto, highlightColor: '#ffc800', highlightOpacity: .2 };
     plugin.comments = [{ filePath: note.path, selectedText: '重点原文', comment: '保留批注正文', timestamp: 123, selectedTextHash: 'hash', absoluteFrom: 0, absoluteTo: 4, startLine: 0, startChar: 0, endLine: 0, endChar: 4, markType: 'highlight', color: '#ffc800' }];

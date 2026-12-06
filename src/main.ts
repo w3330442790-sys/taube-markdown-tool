@@ -4417,6 +4417,14 @@ export default class SideNote extends MindmapPluginBase {
         // eslint-disable-next-line @typescript-eslint/no-this-alias -- Nested CodeMirror classes need the owning plugin instance.
         const plugin = this;
         let activeToolbarController: { view: EditorView, hideToolbar: () => void } | null = null;
+        const fontColorKey = 'taube-markdown-tool:last-toolbar-font-color';
+        let lastFontColor = DEFAULT_FONT_COLOR;
+        try {
+            const saved: unknown = plugin.app.loadLocalStorage(fontColorKey);
+            if (typeof saved === 'string' && /^#[0-9a-f]{6}$/i.test(saved)) lastFontColor = saved.toLowerCase();
+        } catch {
+            // The toolbar can still remember the color for this session.
+        }
 
         return ViewPlugin.fromClass(class {
             toolbar: HTMLElement | null = null;
@@ -4425,6 +4433,8 @@ export default class SideNote extends MindmapPluginBase {
             showToolbarEvent: () => void;
             updateTimer: number | null = null;
             explicitToolbar = false;
+            fontPaletteEvents: AbortController | null = null;
+            positionFontPalette: (() => void) | null = null;
             
             constructor(view: EditorView) {
                 this.view = view;
@@ -4581,11 +4591,15 @@ export default class SideNote extends MindmapPluginBase {
                     
                     this.toolbar.style.left = `${leftCenter}px`;
                     this.toolbar.style.top = `${topEdge}px`;
+                    this.positionFontPalette?.();
                 }
             }
 
             hideToolbar() {
                 this.explicitToolbar = false;
+                this.fontPaletteEvents?.abort();
+                this.fontPaletteEvents = null;
+                this.positionFontPalette = null;
                 if (this.toolbar) {
                     this.toolbar.remove();
                     this.toolbar = null;
@@ -4604,6 +4618,16 @@ export default class SideNote extends MindmapPluginBase {
 
             buildToolbarUI() {
                 if (!this.toolbar) return;
+
+                const applyFontColor = async (color: string) => {
+                    if (color !== lastFontColor) {
+                        lastFontColor = color;
+                        try { plugin.app.saveLocalStorage(fontColorKey, color); } catch {
+                            // Keep the current color even when local storage is unavailable.
+                        }
+                    }
+                    await plugin.handleAddCommentFromEditorView(this.view, 'text-color', color, true);
+                };
                 
                 const createBtn = (iconName: string, tooltip: string, markType: CommentMarkType, skipModal: boolean = false) => {
                     const btn = createEl('button');
@@ -4615,7 +4639,8 @@ export default class SideNote extends MindmapPluginBase {
                     btn.setAttribute('aria-pressed', 'false');
                     setIcon(btn, iconName);
                     btn.onclick = async () => {
-                        const color = markType === 'text-color' ? DEFAULT_FONT_COLOR : (this.toolbar?.querySelector('.sidenote-toolbar-color-picker') as HTMLInputElement)?.value || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
+                        if (markType === 'text-color') return applyFontColor(DEFAULT_FONT_COLOR);
+                        const color = this.toolbar?.querySelector<HTMLInputElement>('.sidenote-toolbar-color-picker')?.value || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
                         await plugin.handleAddCommentFromEditorView(this.view, markType, color, skipModal);
                     };
                     return btn;
@@ -4633,8 +4658,14 @@ export default class SideNote extends MindmapPluginBase {
                 const clearBtn = createBtn('eraser', '清除所选标记（保留批注）', 'none', true);
 
                 this.toolbar.appendChild(redBtn);
-                addFontColorPicker(this.toolbar, DEFAULT_FONT_COLOR, color =>
-                    plugin.handleAddCommentFromEditorView(this.view, 'text-color', color, true), { compact: true });
+                const { positionPalette } = addFontColorPicker(this.toolbar, lastFontColor, applyFontColor, { compact: true });
+                this.positionFontPalette = positionPalette;
+                this.fontPaletteEvents?.abort();
+                this.fontPaletteEvents = new AbortController();
+                const { signal } = this.fontPaletteEvents;
+                window.addEventListener('resize', positionPalette, { signal });
+                window.visualViewport?.addEventListener('resize', positionPalette, { signal });
+                window.visualViewport?.addEventListener('scroll', positionPalette, { signal });
                 this.toolbar.appendChild(boldBtn);
                 this.toolbar.appendChild(highlighterBtn);
                 this.toolbar.appendChild(underlineBtn);
