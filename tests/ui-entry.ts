@@ -5,7 +5,7 @@ import { DraftStore } from '../src/enhancements';
 import { TFile, MarkdownView, Platform } from 'obsidian';
 import { parseMarkdownDoc, syncMarkdownDoc, writeMarkdownDoc, migrateMarkdownMetadata } from '../vendor/personal-mindmap/src/fusion/markdown';
 
-import { EditorView } from '@codemirror/view';
+import { Decoration, EditorView, WidgetType } from '@codemirror/view';
 import { listAnnotationExtension, separateListAnnotationText } from '../src/list-annotations';
 
 (window as any).listAnnotationTest = (source: string, readingHtml: string) => {
@@ -71,4 +71,37 @@ w.setup = async (mobile = false) => {
     w.view.renderView();
     w.openEdit = (index = 0) => { w.modal = new CommentModal(app, plugin, { mode: 'edit', comment: plugin.comments[index] }); w.modal.open(); };
     w.openAdd = (start = 5, selectedText = '甲方证') => { w.modal = new CommentModal(app, plugin, { mode: 'add', filePath: 'note.md', selectedText, anchorFrom: start, anchorTo: start + selectedText.length, onSubmitAdd: async (body: string, color: string, markType: any) => plugin.addComment(c(100 + start, { selectedText, comment: body, color, markType })) }); w.modal.open(); };
+    w.openTableAnnotation = async () => {
+        const source = '| 列 |\n| --- |\n| 第一张表 |\n\n| 列 |\n| --- |\n| 目标文字 |';
+        const tableStart = source.lastIndexOf('| 列 |');
+        let cellEditor!: EditorView;
+        // Model Obsidian's viewport with only the second table mounted as a widget.
+        const outer = new EditorView({
+            doc: source,
+            parent: document.body,
+            extensions: EditorView.decorations.of(Decoration.set([
+                Decoration.replace({ block: true, widget: new class extends WidgetType {
+                    toDOM() {
+                        const widget = document.createElement('div');
+                        widget.className = 'cm-table-widget';
+                        widget.innerHTML = '<table><tr><th>列</th></tr><tr><td><div class="table-cell-wrapper">目标文字</div></td></tr></table>';
+                        cellEditor = new EditorView({ doc: '目标文字', selection: { anchor: 0, head: 2 }, parent: widget.querySelector('td')! });
+                        return widget;
+                    }
+                }() }).range(tableStart, source.length)
+            ])),
+        });
+        editor.cm = outer;
+        editor.getValue = () => outer.state.doc.toString();
+        plugin.toolSettings.showHighlights = true;
+        w.renderTableAnnotation = () => {
+            cellEditor.destroy();
+            plugin.applyRenderedTableHighlights(outer);
+            const marked = outer.dom.querySelector('.sidenote-table-highlight')?.textContent;
+            outer.destroy();
+            return marked;
+        };
+        await plugin.handleAddCommentFromEditorView(cellEditor, 'underline');
+        return source.indexOf('目标文字');
+    };
 };

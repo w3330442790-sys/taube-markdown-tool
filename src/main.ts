@@ -2840,21 +2840,26 @@ export default class SideNote extends MindmapPluginBase {
         let finalHeadingPath = this.getHeadingPath(docText, globalStartLine);
 
         const tableCellContext = this.getTableCellContextForEditorView(editorView, filePath);
-        const fullDocText = this.getEditorTextForFile(filePath);
 
-        if (tableCellContext && fullDocText) {
-            const lines = fullDocText.split('\n');
-            let lineOffset = 0;
-            for (let i = 0; i < tableCellContext.sourceLine; i++) {
-                lineOffset += lines[i].length + 1;
+        if (editorView.dom.closest(".cm-table-widget")) {
+            if (!tableCellContext) {
+                new Notice("无法定位表格单元格的原文，请重新选择。");
+                return;
             }
-            
+            const { sourceDoc, cell } = tableCellContext;
+            const fullDocText = sourceDoc.toString();
+            const lineOffset = sourceDoc.line(tableCellContext.sourceLine + 1).from;
             globalStartLine = tableCellContext.sourceLine;
             globalEndLine = tableCellContext.sourceLine;
-            globalStartChar = tableCellContext.cell.contentStart + selection.from;
-            globalEndChar = tableCellContext.cell.contentStart + selection.to;
+            globalStartChar = cell.contentStart + selection.from;
+            globalEndChar = cell.contentStart + selection.to;
             globalAbsoluteFrom = lineOffset + globalStartChar;
             globalAbsoluteTo = lineOffset + globalEndChar;
+
+            if (globalEndChar > cell.contentEnd || fullDocText.slice(globalAbsoluteFrom, globalAbsoluteTo) !== selectedText) {
+                new Notice("无法定位表格选中文字的原文，请重新选择。");
+                return;
+            }
             
             finalContext = this.getSelectionContextFromOffsets(fullDocText, globalAbsoluteFrom, globalAbsoluteTo);
             finalOccurrenceIndex = this.getOccurrenceIndex(fullDocText, selectedText, globalAbsoluteFrom);
@@ -3010,33 +3015,45 @@ export default class SideNote extends MindmapPluginBase {
         return null;
     }
 
-    private getTableBlockForWidget(filePath: string, widget: Element): TableBlock | null {
-        const docText = this.getEditorTextForFile(filePath);
-        if (!docText) return null;
-
-        const blocks = this.getMarkdownTableBlocks(docText.split("\n"));
-        let widgetIndex = -1;
-
-        this.app.workspace.iterateAllLeaves((leaf) => {
-            if (!(leaf.view instanceof MarkdownView) || leaf.view.file?.path !== filePath) return;
-            const cm = (leaf.view.editor as EditorWithCodeMirror).cm;
-            const widgets = Array.from(cm?.dom.querySelectorAll(".cm-table-widget") || []);
-            const index = widgets.indexOf(widget);
-            if (index !== -1) {
-                widgetIndex = index;
-                return false;
-            }
-        });
-
-        return widgetIndex >= 0 ? blocks[widgetIndex] || null : null;
+    private getTableSource(doc: EditorText) {
+        let source = this.renderedTableSources.get(doc);
+        if (!source) {
+            const lines = doc.toString().split("\n");
+            source = { lines, blocks: this.getMarkdownTableBlocks(lines) };
+            this.renderedTableSources.set(doc, source);
+        }
+        return source;
     }
 
-    public getTableCellContextForEditorView(view: EditorView, filePath: string): { block: TableBlock, sourceLine: number, cell: TableCellRange } | null {
+    private getTableStartLine(view: EditorView, widget: Element): number | null {
+        try {
+            // CodeMirror mounts only the widgets near the viewport. Use the parent
+            // editor's document position, which stays tied to the source table.
+            return view.state.doc.lineAt(view.posAtDOM(widget)).number - 1;
+        } catch {
+            return null;
+        }
+    }
+
+    public getTableCellContextForEditorView(view: EditorView, filePath: string): { sourceDoc: EditorText, sourceLine: number, cell: TableCellRange } | null {
         const widget = view.dom.closest(".cm-table-widget");
         const domCell = view.dom.closest("td, th");
         if (!widget || !domCell) return null;
 
-        const block = this.getTableBlockForWidget(filePath, widget);
+        let outerView: EditorView | undefined;
+        this.app.workspace.iterateAllLeaves((leaf) => {
+            if (!(leaf.view instanceof MarkdownView) || leaf.view.file?.path !== filePath) return;
+            const cm = (leaf.view.editor as EditorWithCodeMirror).cm;
+            if (cm?.contentDOM.contains(widget)) {
+                outerView = cm;
+                return false;
+            }
+        });
+        if (!outerView) return null;
+        const sourceDoc = outerView.state.doc;
+        const { lines, blocks } = this.getTableSource(sourceDoc);
+        const startLine = this.getTableStartLine(outerView, widget);
+        const block = blocks.find(block => block.startLine === startLine);
         const row = domCell.closest("tr");
         const table = widget.querySelector("table");
         if (!block || !row || !table) return null;
@@ -3048,11 +3065,10 @@ export default class SideNote extends MindmapPluginBase {
         if (renderedRowIndex < 0 || renderedCellIndex < 0) return null;
 
         const sourceLine = this.getSourceLineForTableRow(block, renderedRowIndex);
-        const lineText = this.getEditorTextForFile(filePath)?.split("\n")[sourceLine];
-        if (lineText === undefined) return null;
+        if (sourceLine > block.endLine) return null;
 
-        const cell = this.parseMarkdownTableRow(lineText)[renderedCellIndex];
-        return cell ? { block, sourceLine, cell } : null;
+        const cell = this.parseMarkdownTableRow(lines[sourceLine])[renderedCellIndex];
+        return cell ? { sourceDoc, sourceLine, cell } : null;
     }
 
     public getCommentHighlightPresentation(comment: Comment): { className: string, style?: string } {
@@ -3130,24 +3146,17 @@ export default class SideNote extends MindmapPluginBase {
         widgets.forEach(widget => this.unwrapRenderedTableHighlights(widget));
         const comments = this.commentManager.getCommentsForFile(filePath).filter(comment => !comment.isOrphaned && comment.selectedText);
         if (!comments.length) return;
-        const doc = view.state.doc;
-        let source = this.renderedTableSources.get(doc);
-        if (!source) {
-            const lines = doc.toString().split("\n");
-            source = { lines, blocks: this.getMarkdownTableBlocks(lines) };
-            this.renderedTableSources.set(doc, source);
-        }
-        const { lines, blocks } = source;
+        const { lines, blocks } = this.getTableSource(view.state.doc);
+        const widgetsByStartLine = new Map(widgets.map(widget => [this.getTableStartLine(view, widget), widget]));
 
         comments.forEach((comment) => {
-            const blockIndex = blocks.findIndex(block => comment.startLine >= block.startLine && comment.startLine <= block.endLine);
-            if (blockIndex < 0) return;
+            const block = blocks.find(block => comment.startLine >= block.startLine && comment.startLine <= block.endLine);
+            if (!block) return;
 
-            const block = blocks[blockIndex];
             const rowIndex = this.getRenderedRowIndexForSourceLine(block, comment.startLine);
             if (rowIndex === null) return;
 
-            const widget = widgets[blockIndex];
+            const widget = widgetsByStartLine.get(block.startLine);
             const table = widget?.querySelector("table");
             const row = table ? Array.from(table.querySelectorAll("tr"))[rowIndex] : null;
             if (!row) return;

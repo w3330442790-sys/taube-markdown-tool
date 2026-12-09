@@ -44,6 +44,18 @@ const server = http.createServer((req, res) => {
       assert.equal(saved.comment, '批注1');
       await reset();
     });
+    await check('a table annotation saves and renders when preceding tables are outside the viewport', async () => {
+        const from = await page.evaluate(() => window.openTableAnnotation());
+        await page.locator('.sidenote-modal-textarea').fill('单元格批注');
+        await page.getByRole('button', { name: '保存', exact: true }).click();
+        await page.waitForFunction(() => !document.querySelector('.sidenote-modal-floating') ||
+            document.querySelector('.sidenote-save-status')?.textContent.includes('保存失败'));
+        const saved = await page.evaluate(() => window.plugin.comments.find(c => c.comment === '单元格批注') || null);
+        assert.equal(saved?.absoluteFrom, from);
+        assert.equal(saved?.selectedText, '目标');
+        assert.equal(await page.evaluate(() => window.renderTableAnnotation()), '目标');
+        await reset();
+    });
     await check('explicit Markdown annotations leave existing text and the next item outside', async () => {
       const source = '# Section\n- Topic\n    >first note\n    >**second note**\n    Existing text\n - **Next item**\n';
       for (const lineBreak of ['<br>\n', '\n']) {
