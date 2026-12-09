@@ -288,13 +288,14 @@ table.tcr-grid-table .tcr-merged-hidden { display: none !important; }
 .tcr-toolbar-separator { flex: 0 0 1px; height: 18px; margin: 0 4px; background: var(--background-modifier-border, #ddd); }
 
 /* Personal Android edition: every rule is scoped to plugin controls or opt-in attributes. */
-.tt-toolbar { width:max-content; padding:4px; gap:2px; overflow:hidden; touch-action:pan-x; }
-.tt-toolbar-actions { display:flex; flex:1 1 auto; min-width:0; gap:2px; overflow-x:auto; scrollbar-width:thin; }
-.tt-toolbar button { flex:0 0 40px; min-width:40px; min-height:40px; width:40px; height:40px; padding:0; color:var(--text-normal,#222); touch-action:manipulation; }
+.tt-toolbar { width:max-content; padding:5px; gap:2px; flex-wrap:wrap; overflow-x:hidden; overflow-y:auto; }
+.tt-toolbar button { flex:0 0 auto; gap:5px; min-width:40px; min-height:40px; width:auto; height:auto; padding:0 8px; font-size:var(--font-ui-small, 13px); color:var(--text-normal,#222); touch-action:manipulation; }
 .tt-toolbar button:disabled { opacity:.35; cursor:default; }
-.tt-toolbar button svg,.tt-open svg { width:18px; height:18px; pointer-events:none; }
+.tt-toolbar button svg { flex:none; pointer-events:none; }
+.tt-toolbar [aria-haspopup="menu"]::after { content:""; width:5px; height:5px; border-right:1px solid currentColor; border-bottom:1px solid currentColor; transform:translateY(-2px) rotate(45deg); }
 .tt-toolbar .tt-status { font-size:12px; padding:0 4px; color:var(--text-muted); }
-.tt-open { display:flex; align-items:center; justify-content:center; position:sticky; left:0; z-index:15; width:40px; height:40px; margin:2px 0; padding:0; color:var(--text-normal,#222); background:var(--background-primary,#fff); border:1px solid var(--background-modifier-border,#bbb); touch-action:manipulation; }
+.tt-open { display:flex; align-items:center; justify-content:center; position:sticky; left:max(0px, calc(100% - 84px)); z-index:15; width:84px; min-height:30px; margin:0 0 2px auto; padding:0 6px; color:var(--text-muted,#555); background:transparent; border:0; box-shadow:none; font-size:var(--font-ui-small, 13px); touch-action:manipulation; }
+.tt-open:hover,.tt-open:focus-visible { color:var(--text-normal,#222); background:var(--background-modifier-hover,#f1f1f4); }
 .tt-scroll { position:relative; max-width:100%; overflow-x:auto !important; overscroll-behavior-x:contain; }
 .tt-scroll-vertical { max-height:var(--tt-scroll-height,60vh); overflow-y:auto !important; scrollbar-gutter:stable; }
 table[data-tcr] .tt-fixed-header { position:sticky !important; top:0 !important; z-index:10; background:var(--tt-cell-bg,var(--background-primary,#fff)) !important; background-clip:padding-box; }

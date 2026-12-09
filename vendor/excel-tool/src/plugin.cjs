@@ -11,7 +11,8 @@ const TOOL_ICONS={
  '选择区域':'scan','完成选择':'check','选择行列':'table-properties','合并单元格':'combine','拆分单元格':'split',
  '左对齐':'align-left','居中对齐':'align-center','右对齐':'align-right','顶部对齐':'align-vertical-justify-start','垂直居中':'align-vertical-justify-center','底部对齐':'align-vertical-justify-end',
  '清空内容':'eraser','删除行':'rows-3','删除列':'columns-3','在上方插入行':'arrow-up-to-line','在下方插入行':'arrow-down-to-line','在左侧插入列':'arrow-left-to-line','在右侧插入列':'arrow-right-to-line',
- '固定':'pin','整理':'columns-3','样式':'palette','复制/导出':'copy','撤销':'undo-2','重做':'redo-2','更多':'ellipsis','自定义工具栏':'settings-2','关闭':'x','编辑表格':'pencil'
+ '对齐':'align-left','插入行列':'table-properties','清空与删除':'eraser',
+ '固定':'pin','整理':'columns-3','样式':'palette','复制/导出':'copy','更多':'ellipsis','关闭':'x','编辑表格':'pencil'
 };
 
 module.exports=class TabletTableTools extends Base{
@@ -160,9 +161,18 @@ module.exports=class TabletTableTools extends Base{
   const edit=!!table.closest('.cm-content');
   if(edit)this.attachRowHandles(table);
   if(this._ttCleanups?.has(table))return;
-  const open=document.createElement('button');open.type='button';open.className='tt-open';open.title='表格工具';open.setAttribute('aria-label','打开此表格工具');renderIcon(open,'table-2');
+  const open=document.createElement('button');open.type='button';open.className='tt-open';open.textContent='表格工具';open.setAttribute('aria-label','打开此表格工具');
   open.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();});
-  open.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();this.closeTableTools();this.rememberToolbarAnchor(table,table.rows[0].cells[0],e);this._ttToolsOpen=true;this.selectWhole(table);});
+  open.addEventListener('click',e=>{
+   e.preventDefault();e.stopPropagation();
+   const bounds=host.getBoundingClientRect();
+   const cell=Array.from(table.rows[0]?.cells||[]).find(cell=>{
+    const rect=cell.getBoundingClientRect();
+    return rect.right>bounds.left&&rect.left<bounds.right&&rect.width>0;
+   });
+   if(!cell)return;
+   this.closeTableTools();this.rememberToolbarAnchor(table,cell);this._ttToolsOpen=true;this.selectWhole(table);
+  });
   const activate=e=>{
    const cell=e.target.closest?.('td,th');
    if(cell?.closest('table')!==table)return;
@@ -388,7 +398,7 @@ module.exports=class TabletTableTools extends Base{
   this.menu(button,[...this._toolbarActions.map(action=>['显示：'+action.label,()=>{
    if(hidden.has(action.id))hidden.delete(action.id);else hidden.add(action.id);
    this._savedData.toolbarHidden=[...hidden];this.persist();
-  },!hidden.has(action.id)]),['恢复默认图标',()=>{this._savedData.toolbarHidden=[];this.persist();}]]);
+  },!hidden.has(action.id)]),['恢复默认工具',()=>{this._savedData.toolbarHidden=[];this.persist();}]]);
  }
  refreshMergeToolbar(){
   if(!this._ttLoaded)return super.refreshMergeToolbar();
@@ -396,12 +406,26 @@ module.exports=class TabletTableTools extends Base{
   this.showMergeToolbar(true);const bar=this._toolbar;bar.replaceChildren();bar.classList.add('tt-toolbar');
   const edit=!!sel.table.closest('.cm-content'),opts=this.optionsFor(sel.path,sel.tid);
   const hidden=new Set(Array.isArray(this._savedData.toolbarHidden)?this._savedData.toolbarHidden:[]);this._toolbarActions=[];
-  const controls=document.createElement('div');controls.className='tt-toolbar-actions';bar.appendChild(controls);
+  const groups=new Map();
   const add=(label,action,pressed,options={})=>{
-   const id=options.id||label;if(!options.fixed)this._toolbarActions.push({id,label,action,disabled:!!options.disabled});
+   const id=options.id||label;
+   const item={id,label,action,disabled:!!options.disabled,pressed};
+   if(!options.fixed)this._toolbarActions.push(item);
    if(!options.fixed&&hidden.has(id))return;
-   const b=document.createElement('button');b.type='button';b.title=label;b.setAttribute('aria-label',label);b.dataset.icon=TOOL_ICONS[label]||'table-2';renderIcon(b,b.dataset.icon);b.disabled=!!options.disabled;
-   if(pressed!==undefined)b.setAttribute('aria-pressed',String(pressed));b.addEventListener('click',e=>{e.stopPropagation();action(b);});(options.fixed?bar:controls).appendChild(b);return b;
+   if(options.group){
+    if(!groups.has(options.group)){
+     const items=[];
+     const button=add(options.group,b=>this.menu(b,items.filter(item=>!item.disabled).map(item=>[item.label,()=>item.action(b),item.pressed])),undefined,{fixed:true});
+     button.setAttribute('aria-haspopup','menu');
+     groups.set(options.group,{button,items});
+    }
+    const group=groups.get(options.group);
+    group.items.push(item);
+    group.button.disabled=group.items.every(item=>item.disabled);
+    return;
+   }
+   const b=document.createElement('button');b.type='button';b.title=label;b.setAttribute('aria-label',label);b.dataset.icon=TOOL_ICONS[label]||'table-2';renderIcon(b,b.dataset.icon);b.append(label);b.disabled=!!options.disabled;
+   if(pressed!==undefined)b.setAttribute('aria-pressed',String(pressed));b.addEventListener('click',e=>{e.stopPropagation();action(b);});bar.appendChild(b);return b;
   };
   if(!edit)add('编辑表格',async()=>{
    const view=this.app.workspace.getActiveViewOfType(MarkdownView);if(!view)return;
@@ -409,7 +433,12 @@ module.exports=class TabletTableTools extends Base{
    catch(e){console.error('Table tools view switch failed',e);new Notice('请切换到实时预览后轻点表格');}
   });
   if(edit){
-   add(this._touchRange?'完成选择':'选择区域',()=>{if(this._touchRange)this._touchRange=null;else this._touchRange={table:sel.table,anchor:null};this.refreshMergeToolbar();},!!this._touchRange,{id:'选择区域'});
+   add(this._touchRange?'完成选择':'选择区域',()=>{if(this._touchRange)this._touchRange=null;else this._touchRange={table:sel.table,anchor:null};this.refreshMergeToolbar();},!!this._touchRange,{fixed:!!this._touchRange});
+   if(this._touchRange){
+    add('关闭',()=>this.closeTableTools(),undefined,{fixed:true});
+    this.positionMergeToolbar(sel);
+    return;
+   }
    add('选择行列',b=>{
     const axis=(kind,range)=>{this.ensureToolbarSelection();if(range)this._touchRange={table:sel.table,axis:kind,anchor:null};else this.selectTableAxis(sel.table,{dataset:{tcrAxis:kind,tcrIndex:String(kind==='row'?sel.r1:sel.c1)},closest:()=>null});this.refreshMergeToolbar();};
     this.menu(b,[['选择当前行',()=>axis('row',false)],['选择当前列',()=>axis('column',false)],['点选多行',()=>axis('row',true)],['点选多列',()=>axis('column',true)],['选择整张表',()=>this.selectWhole(sel.table)]]);
@@ -422,27 +451,31 @@ module.exports=class TabletTableTools extends Base{
    },undefined,{disabled:!!sel.axis||this.selectionCells(sel).size<2||region||!this.selectionIsRectangle(sel)});
    add('拆分单元格',original(()=>this.splitSelectedCell()),undefined,{disabled:!!sel.axis||!region});
    for(const [value,label,axis]of [['left','左对齐','horizontal'],['center','居中对齐','horizontal'],['right','右对齐','horizontal'],['top','顶部对齐','vertical'],['middle','垂直居中','vertical'],['bottom','底部对齐','vertical']])
-    add(label,original(()=>this.setSelectionAlignment(value,axis)),this._sel?this.selectionAlignment(axis)===value:undefined);
+    add(label,original(()=>this.setSelectionAlignment(value,axis)),this._sel?this.selectionAlignment(axis)===value:undefined,{group:'对齐'});
    for(const [label,axis,after]of [['在上方插入行','row',false],['在下方插入行','row',true],['在左侧插入列','col',false],['在右侧插入列','col',true]])
-    add(label,original(s=>this.insertTableAxis(s.table,axis,axis==='row'?(after?s.r2+1:s.r1):(after?s.c2+1:s.c1))),undefined,{disabled:!!sel.axis&&(sel.axis==='row')!==(axis==='row')});
+    add(label,original(s=>this.insertTableAxis(s.table,axis,axis==='row'?(after?s.r2+1:s.r1):(after?s.c2+1:s.c1))),undefined,{group:'插入行列',disabled:!!sel.axis&&(sel.axis==='row')!==(axis==='row')});
    for(const [label,run]of [['清空内容',()=>this.clearSelectedCellContents()],['删除行',()=>this.deleteSelectedRows()],['删除列',()=>this.deleteSelectedColumns()]])
-    add(label,b=>this.menu(b,[['确认'+label,original(run)],['取消',()=>{}]]),undefined,{disabled:(sel.axis==='row'&&label==='删除列')||(sel.axis==='column'&&label==='删除行')});
+    add(label,b=>this.menu(b,[['确认'+label,original(run)],['取消',()=>{}]]),undefined,{group:'清空与删除',disabled:(sel.axis==='row'&&label==='删除列')||(sel.axis==='column'&&label==='删除行')});
    add('固定',b=>this.menu(b,[['固定表头',()=>this.toggleFreeze('freezeHeader'),!!opts.freezeHeader],['固定首列',()=>this.toggleFreeze('freezeFirst'),!!opts.freezeFirst]]));
    add('整理',b=>this.menu(b,[['适应屏幕',()=>this.layoutAction('fit')],['按内容调整',()=>this.layoutAction('content')],['平均列宽',()=>this.layoutAction('equal')],['自动换行',()=>this.layoutAction('wrap'),opts.wrap!==false],['重置布局',()=>this.layoutAction('reset')]]));
    add('样式',b=>{const marked=!!this.cellStyles[sel.path]?.[sel.tid]?.[sel.r1+','+sel.c1]?.marked;this.menu(b,[...Object.entries({yellow:'浅黄',green:'浅绿',blue:'浅蓝',pink:'浅粉',purple:'浅紫'}).map(([key,label])=>[label+'底色',()=>this.setCellStyle('bg',key)]),['默认底色',()=>this.setCellStyle('bg',null)],['重点标记',()=>this.setCellStyle('marked',!marked),marked],['清除样式',()=>this.setCellStyle('clear')]]);});
   }
   add('复制/导出',b=>this.menu(b,[['复制到 Excel',()=>this.copyTable()],['复制纯文本',()=>this.copyTable(true)],['导出 HTML',()=>this.exportHtml()],['选择整张表',()=>this.selectWhole(sel.table)]]));
-  if(edit){
-   add('撤销',()=>this._historyApi?.undo(this.activeEditor()?.cm));add('重做',()=>this._historyApi?.redo(this.activeEditor()?.cm));
-  }
-  add('更多',b=>this.menu(b,this._toolbarActions.filter(v=>!v.disabled).map(v=>[v.label,()=>v.action(b)])),undefined,{fixed:true});
-  add('自定义工具栏',b=>this.customizeToolbar(b),undefined,{fixed:true});
+  const more=add('更多',b=>{
+   const items=this._toolbarActions.filter(item=>hidden.has(item.id)&&!item.disabled).map(item=>[item.label,()=>item.action(b)]);
+   if(edit){
+    items.push(['撤销',()=>this._historyApi?.undo(this.activeEditor()?.cm)],['重做',()=>this._historyApi?.redo(this.activeEditor()?.cm)]);
+   }
+   items.push(['自定义工具栏',()=>this.customizeToolbar(b)]);
+   this.menu(b,items);
+  },undefined,{fixed:true});
+  more.setAttribute('aria-haspopup','menu');
   add('关闭',()=>this.closeTableTools(),undefined,{fixed:true});this.positionMergeToolbar(sel);
  }
  showMergeToolbar(show){
   const exists=!!this._toolbar;super.showMergeToolbar(show);
   if(!exists){
-   // Prevent focus stealing, but let a finger scroll a long toolbar.
+   // Keep the cell editor focused when a toolbar control is pressed.
    const fresh=this._toolbar.cloneNode(false);this._toolbar.replaceWith(fresh);this._toolbar=fresh;
    this._toolbar.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')e.preventDefault();e.stopPropagation();});
    this._toolbar.addEventListener('mousedown',e=>e.preventDefault());
@@ -464,6 +497,7 @@ module.exports=class TabletTableTools extends Base{
   const r=cell.getBoundingClientRect(),x=r.left+Math.max(0,Math.min(r.width,anchor?.x??r.width/2)),y=r.top+Math.max(0,Math.min(r.height,anchor?.y??0));
   if(right<=left||bottom<=top||y<top-12||y>bottom+12||r.right<left||r.left>right){this._toolbar.style.visibility='hidden';return;}
   this._toolbar.style.maxWidth=Math.min(600,Math.max(0,right-left))+'px';
+  this._toolbar.style.maxHeight=(bottom-top)+'px';
   const width=this._toolbar.offsetWidth,height=this._toolbar.offsetHeight;
   this._toolbar.style.left=Math.max(left,Math.min(x-width/2,right-width))+'px';
   const above=y-height-8,below=y+8;

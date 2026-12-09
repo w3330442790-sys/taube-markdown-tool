@@ -28,7 +28,7 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
    a.equal(await mousePage.evaluate(()=>!!p._sel),false);
    const box=await target.boundingBox();
    await target.click({position:{x:box.width/2,y:2}});
-   a.equal(await bar.getByRole('button',{name:'居中对齐',exact:true}).isVisible(),true);
+   a.equal(await bar.getByRole('button',{name:'对齐',exact:true}).isVisible(),true);
    await bar.getByRole('button',{name:'关闭',exact:true}).click();
   });
   await check('desktop mouse click opens reading tools and clicking outside closes them',async()=>{
@@ -188,13 +188,17 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
   a.equal(touched.mounted,'1');
   a.ok(!touched.reflowed.includes('existing')&&!touched.reflowed.includes('other'),JSON.stringify(touched));
  });
- await check('ordinary text tap keeps tools closed; edge tap opens icon popup above the point',async()=>{
+ await check('the cell edge opens a labeled toolbar without horizontal scrolling',async()=>{
   await cell(1,0).tap();a.equal(await page.locator('.tt-toolbar:visible').count(),0);
   await edge(cell(1,0));const b=await page.locator('.tt-toolbar').boundingBox(),c=await cell(1,0).boundingBox();
-  a.ok(b.y+b.height<=c.y+2,JSON.stringify({b,c}));
+  a.ok(b.height>0&&b.x>=0,JSON.stringify({b,c}));
   const buttons=await page.locator('.tt-toolbar button').evaluateAll(bs=>bs.map(b=>({text:b.textContent,svg:!!b.querySelector('svg'),label:b.getAttribute('aria-label')})));
-  a.ok(buttons.length>0&&buttons.every(b=>!b.text&&b.svg&&b.label),JSON.stringify(buttons));
-  for(const name of ['合并单元格','拆分单元格','居中对齐','垂直居中'])a.equal(await page.getByRole('button',{name,exact:true}).count(),1);
+  a.ok(buttons.length>0&&buttons.every(b=>b.text.trim()===b.label&&b.svg),JSON.stringify(buttons));
+  for(const name of ['合并单元格','拆分单元格','对齐','插入行列','清空与删除'])a.equal(await page.getByRole('button',{name,exact:true}).count(),1);
+  a.equal(await page.locator('.tt-toolbar').evaluate(bar=>bar.scrollWidth<=bar.clientWidth),true);
+  await page.getByRole('button',{name:'对齐',exact:true}).click();
+  for(const name of ['左对齐','居中对齐','垂直居中'])a.equal(await page.getByRole('button',{name,exact:true}).isVisible(),true);
+  await page.getByRole('button',{name:'居中对齐',exact:true}).click();
   await page.getByRole('button',{name:'关闭',exact:true}).click();
  });
  await check('bundled icons paint with missing host icons and conflicting mobile SVG styles',async()=>{
@@ -204,7 +208,7 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
   for(const dark of [false,true]){
    await page.evaluate(dark=>document.body.classList.toggle('theme-dark',dark),dark);
    const icons=await page.locator('.tt-toolbar button svg,.tt-open svg').evaluateAll(svgs=>svgs.map(svg=>{const s=getComputedStyle(svg),p=getComputedStyle(svg.querySelector('path')),r=svg.getBoundingClientRect(),b=svg.getBBox();return {display:s.display,visibility:s.visibility,opacity:s.opacity,stroke:s.stroke,pathStroke:p.stroke,color:getComputedStyle(svg.parentElement).color,strokeWidth:parseFloat(s.strokeWidth),width:r.width,height:r.height,shape:b.width};}));
-   a.ok(icons.length>=20&&icons.every(i=>i.display!=='none'&&i.visibility==='visible'&&i.opacity==='1'&&i.stroke===i.color&&i.pathStroke===i.color&&i.strokeWidth>0&&i.width===18&&i.height===18&&i.shape>0),JSON.stringify(icons));
+   a.ok(icons.length>=10&&icons.every(i=>i.display!=='none'&&i.visibility==='visible'&&i.opacity==='1'&&i.stroke===i.color&&i.pathStroke===i.color&&i.strokeWidth>0&&i.width===18&&i.height===18&&i.shape>0),JSON.stringify(icons));
   }
   await page.screenshot({path:path.join(out,'android-icons-dark.png'),fullPage:true});await page.evaluate(()=>document.body.classList.remove('theme-dark'));
   await page.screenshot({path:path.join(out,'android-icons-light.png'),fullPage:true});await reset.evaluate(el=>el.remove());
@@ -233,8 +237,14 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
  });
  await check('table tools entry remains reachable after horizontal scrolling',async()=>{
   await page.evaluate(()=>{document.getElementById('existing').parentElement.scrollLeft=400;});
-  const entry=await page.locator('#existing').evaluate(t=>{const host=t.parentElement,r=host.getBoundingClientRect(),b=host.querySelector('.tt-open').getBoundingClientRect();return{left:b.left,hostLeft:r.left,right:b.right,hostRight:r.right};});
-  a.ok(entry.left>=entry.hostLeft&&entry.right<=entry.hostRight,JSON.stringify(entry));
+  const entry=page.locator('#existing').locator('..').getByRole('button',{name:'打开此表格工具',exact:true});
+  const appearance=await entry.evaluate(b=>{
+   const host=b.parentElement.getBoundingClientRect(),rect=b.getBoundingClientRect(),css=getComputedStyle(b);
+   return {withinHost:rect.left>=host.left&&rect.right<=host.right+1,rightAligned:host.right-rect.right<32,text:b.textContent,border:css.borderTopWidth};
+  });
+  a.deepEqual(appearance,{withinHost:true,rightAligned:true,text:'表格工具',border:'0px'});
+  await entry.tap();a.equal(await page.locator('.tt-toolbar').isVisible(),true);
+  await page.getByRole('button',{name:'关闭',exact:true}).tap();
   await page.evaluate(()=>{document.getElementById('existing').parentElement.scrollLeft=0;});
  });
  await check('normal touch edits without installing range-drag listeners or opening tools',async()=>{await cell(1,0).tap();a.equal(await page.evaluate(()=>!!p._drag),false);a.equal(await page.evaluate(()=>!!p._sel),false);a.equal(await page.locator('.tt-toolbar:visible').count(),0);await edge(cell(1,0));});
@@ -252,21 +262,33 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
   await edge(cell(1,0));
  });
  await check('icon toolbar touch targets are at least 40px',async()=>{const sizes=await page.locator('.tt-toolbar button').evaluateAll(bs=>bs.map(b=>[b.getBoundingClientRect().width,b.getBoundingClientRect().height]));a.ok(sizes.length&&sizes.every(([w,h])=>w>=40&&h>=40));});
- await check('customization persists hidden icons without removing commands or table data',async()=>{
-  await action('自定义工具栏','显示：居中对齐');a.equal(await page.locator('.tt-toolbar').getByRole('button',{name:'居中对齐',exact:true}).count(),0);
+ await check('customization persists hidden actions without removing commands or table data',async()=>{
+  await action('更多','自定义工具栏');await page.getByRole('button',{name:'显示：居中对齐',exact:true}).click();
+  await page.getByRole('button',{name:'对齐',exact:true}).click();
+  a.equal(await page.getByRole('button',{name:'居中对齐',exact:true}).count(),0);
   await page.evaluate(()=>p._saveQueue);a.equal(await page.evaluate(()=>savedData.toolbarHidden.includes('居中对齐')),true);a.deepEqual(await page.evaluate(()=>savedData.future),{untouched:true});
   await action('更多','居中对齐');a.equal(await page.evaluate(()=>p.alignments['sample.md'].uexisting['1,0']),'center');
-  await action('自定义工具栏','恢复默认图标');a.equal(await page.getByRole('button',{name:'居中对齐',exact:true}).count(),1);
+  await action('更多','自定义工具栏');await page.getByRole('button',{name:'恢复默认工具',exact:true}).click();
+  await page.getByRole('button',{name:'对齐',exact:true}).click();
+  a.equal(await page.getByRole('button',{name:'居中对齐',exact:true}).count(),1);
+  await page.getByRole('button',{name:'居中对齐',exact:true}).click();
  });
- await check('direct horizontal and vertical center icons preserve each other',async()=>{
-  await page.getByRole('button',{name:'居中对齐',exact:true}).click();await page.getByRole('button',{name:'垂直居中',exact:true}).click();
+ await check('horizontal and vertical alignment choices preserve each other',async()=>{
+  await action('对齐','居中对齐');await action('对齐','垂直居中');
   a.deepEqual(await page.evaluate(()=>p.alignments['sample.md'].uexisting['1,0']),{horizontal:'center',vertical:'middle'});
  });
  await check('touch selects current whole row and column without modifier keys',async()=>{
   await action('选择行列','选择当前行');a.deepEqual(await page.evaluate(()=>({axis:p._sel.axis,indices:[...p._sel.indices],c2:p._sel.c2})),{axis:'row',indices:[1],c2:5});
-  a.equal(await page.getByRole('button',{name:'删除列',exact:true}).isDisabled(),true);a.equal(await page.getByRole('button',{name:'在右侧插入列',exact:true}).isDisabled(),true);
+  await page.getByRole('button',{name:'清空与删除',exact:true}).click();
+  a.equal(await page.getByRole('button',{name:'删除列',exact:true}).count(),0);
+  await page.getByRole('button',{name:'插入行列',exact:true}).click();
+  a.equal(await page.getByRole('button',{name:'在右侧插入列',exact:true}).count(),0);
   await action('选择行列','选择当前列');a.deepEqual(await page.evaluate(()=>({axis:p._sel.axis,indices:[...p._sel.indices],r2:p._sel.r2})),{axis:'column',indices:[0],r2:29});
-  a.equal(await page.getByRole('button',{name:'删除行',exact:true}).isDisabled(),true);a.equal(await page.getByRole('button',{name:'在下方插入行',exact:true}).isDisabled(),true);
+  await page.getByRole('button',{name:'清空与删除',exact:true}).click();
+  a.equal(await page.getByRole('button',{name:'删除行',exact:true}).count(),0);
+  await page.getByRole('button',{name:'插入行列',exact:true}).click();
+  a.equal(await page.getByRole('button',{name:'在下方插入行',exact:true}).count(),0);
+  await page.evaluate(()=>document.querySelector('.menu')?.fixtureMenu?.hide());
  });
  await check('two taps select multiple complete rows and columns',async()=>{
   await action('选择行列','点选多行');await cell(1,0).tap();await cell(3,0).tap();a.deepEqual(await page.evaluate(()=>[p._sel.axis,[...p._sel.indices]]),['row',[1,2,3]]);
@@ -275,7 +297,7 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
  });
  await check('two taps select a range without Shift',async()=>{await page.getByRole('button',{name:'选择区域',exact:true}).tap();await cell(1,0).tap();await cell(1,1).tap();a.deepEqual(await page.evaluate(()=>[p._sel.r1,p._sel.c1,p._sel.r2,p._sel.c2]),[1,0,1,1]);a.equal(await page.evaluate(()=>!!p._touchRange),false);});
  await check('toolbar style action preserves range and applies to two cells',async()=>{await action('样式','浅黄底色');a.equal(await cell(1,0).getAttribute('data-tt-bg'),'yellow');a.equal(await cell(1,1).getAttribute('data-tt-bg'),'yellow');a.equal(await page.evaluate(()=>p._sel.cells.size),2);});
- await check('real CodeMirror undo and redo restore styles',async()=>{await page.getByRole('button',{name:'撤销',exact:true}).click();await page.waitForTimeout(80);a.equal(await cell(1,0).getAttribute('data-tt-bg'),null);await edge(cell(1,0));await page.getByRole('button',{name:'重做',exact:true}).click();await page.waitForTimeout(80);a.equal(await cell(1,0).getAttribute('data-tt-bg'),'yellow');});
+ await check('real CodeMirror undo and redo restore styles',async()=>{await action('更多','撤销');a.equal(await cell(1,0).getAttribute('data-tt-bg'),null);await edge(cell(1,0));await action('更多','重做');a.equal(await cell(1,0).getAttribute('data-tt-bg'),'yellow');});
  await check('mark coexists with background and clear styles retains text',async()=>{await edge(cell(1,0));const before=await cell(1,0).textContent();await action('样式','重点标记');a.equal(await cell(1,0).getAttribute('data-tt-marked'),'true');a.equal(await cell(1,0).getAttribute('data-tt-bg'),'yellow');await action('样式','清除样式');a.equal(await cell(1,0).textContent(),before);a.equal(await cell(1,0).getAttribute('data-tt-bg'),null);});
  await check('fit respects pane width and equalization respects whole-table selection',async()=>{await page.evaluate(()=>p.selectWhole(document.getElementById('existing')));await action('整理','适应屏幕');const widths=await page.evaluate(()=>p.widths['sample.md'].uexisting.map(parseFloat));a.ok(widths.every(w=>w>=64));a.ok(widths.reduce((a,b)=>a+b)<=950);await action('整理','平均列宽');const next=await page.evaluate(()=>p.widths['sample.md'].uexisting.map(parseFloat));a.equal(next.reduce((a,b)=>a+b),widths.reduce((a,b)=>a+b));a.ok(Math.max(...next)-Math.min(...next)<=1);});
  await check('cancelled column resize restores widths without persisting partial drag',async()=>{
@@ -327,7 +349,7 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
  await check('other table layout is unchanged after edits',async()=>{a.deepEqual(await page.evaluate(()=>p.widths['sample.md'].uother),['120px','150px']);a.deepEqual(await page.evaluate(()=>p.tableOptions['sample.md'].uother||{}),{});});
  await check('reset clears row height but preserves contents styles and merges; undo restores height',async()=>{
   const state=await page.evaluate(()=>{const table=document.getElementById('other');p.clearMergeSelection();p.activateCell(table,table.rows[1].cells[0]);p.setRowHeights('sample.md','uother',[null,'95px']);p.reflowTable(table);p.setCellStyle('bg','green');const before=table.textContent;p.layoutAction('reset');return{height:table.rows[1].style.height,same:before===table.textContent,bg:table.rows[1].cells[0].dataset.ttBg}});
-  a.equal(state.height,'');a.equal(state.same,true);a.equal(state.bg,'green');await page.getByRole('button',{name:'撤销',exact:true}).click();await page.waitForTimeout(80);a.equal(await page.locator('#other tr').nth(1).evaluate(r=>r.style.height),'95px');await page.evaluate(()=>p.activateCell(document.getElementById('existing'),document.getElementById('existing').rows[1].cells[0]));
+  a.equal(state.height,'');a.equal(state.same,true);a.equal(state.bg,'green');await action('更多','撤销');a.equal(await page.locator('#other tr').nth(1).evaluate(r=>r.style.height),'95px');await page.evaluate(()=>p.activateCell(document.getElementById('existing'),document.getElementById('existing').rows[1].cells[0]));
  });
  await check('reading view keeps existing merged content and stored layout',async()=>{
   const state=await page.evaluate(()=>{const source=document.getElementById('existing'),preview=document.createElement('div');preview.className='markdown-preview-view';const t=document.createElement('table');t.dataset.fixtureUid='existing';
@@ -337,7 +359,9 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
  });
  await check('toolbar stays inside split-pane and simulated keyboard viewport',async()=>{
   await page.evaluate(()=>{document.querySelector('.workspace-leaf-content').style.width='520px';Object.defineProperty(window,'visualViewport',{configurable:true,value:{width:1000,height:560,offsetTop:0,offsetLeft:0,addEventListener(){},removeEventListener(){}}});const t=document.getElementById('existing');t.parentElement.scrollTop=0;t.parentElement.scrollLeft=0;p.clearMergeSelection();p.rememberToolbarAnchor(t,t.rows[1].cells[0]);p.activateCell(t,t.rows[1].cells[0]);p._ttViewport();});
-  const b=await page.locator('.tt-toolbar').boundingBox();a.ok(b.x>=0&&b.x+b.width<=550&&b.y+b.height<=560,JSON.stringify(b));
+  const toolbar=page.locator('.tt-toolbar'),b=await toolbar.boundingBox();
+  a.ok(b.x>=0&&b.x+b.width<=550&&b.y+b.height<=560,JSON.stringify(b));
+  a.equal(await toolbar.evaluate(bar=>bar.scrollWidth<=bar.clientWidth),true);
  });
  await check('HTML export preserves merge layout without changing the note',async()=>{
   await page.evaluate(()=>p.selectWhole(document.getElementById('existing')));const before=await page.evaluate(()=>editor.getValue());await action('复制/导出','导出 HTML');await action('复制/导出','导出 HTML');
@@ -383,19 +407,19 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
   const button=name=>page.locator('.tt-toolbar').getByRole('button',{name,exact:true});
   const lines=()=>page.evaluate(()=>p.stripTableIdentity(editor.getValue()).split('\n'));
   const original=await lines();
-  await select(1,0);await button('在下方插入行').click();
+  await select(1,0);await action('插入行列','在下方插入行');
   a.deepEqual(await lines(),[...original.slice(0,5),'  |  |  |',...original.slice(5)]);
-  await select(1,0);await button('在上方插入行').click();
+  await select(1,0);await action('插入行列','在上方插入行');
   a.equal((await lines())[4],'  |  |  |');
-  await select(2,0);await button('在右侧插入列').click();
+  await select(2,0);await action('插入行列','在右侧插入列');
   a.equal((await lines())[5],'  | 甲 |  | 乙 |');
-  await select(2,0);await button('在左侧插入列').click();
+  await select(2,0);await action('插入行列','在左侧插入列');
   a.equal((await lines())[5],'  |  | 甲 |  | 乙 |');
-  await select(1,0);await action('删除行','确认删除行');
+  await select(1,0);await action('清空与删除','删除行');await page.getByRole('button',{name:'确认删除行',exact:true}).click();
   a.equal((await lines())[4],'  |  | 甲 |  | 乙 |');
   await select(1,0);
   await page.evaluate(()=>{window.testNativeTableMenu=true;document.body.style.setProperty('--layer-menu','65');});
-  await button('删除列').click();
+  await action('清空与删除','删除列');
   const confirm=page.getByRole('button',{name:'确认删除列',exact:true});
   const menuLayers=await confirm.evaluate(item=>{
    const rect=item.getBoundingClientRect();
@@ -409,9 +433,9 @@ async function check(name,run){await run();results.push(name);console.log('PASS 
   await confirm.click();
   await page.evaluate(()=>{window.testNativeTableMenu=false;document.body.style.removeProperty('--layer-menu');});
   a.equal((await lines())[4],'  | 甲 |  | 乙 |');
-  await select(1,0);await button('撤销').click();
+  await select(1,0);await action('更多','撤销');
   a.equal((await lines())[4],'  |  | 甲 |  | 乙 |');
-  await select(1,0);await button('重做').click();
+  await select(1,0);await action('更多','重做');
   a.equal((await lines())[4],'  | 甲 |  | 乙 |');
   a.equal((await lines())[3],'  | :--- | --- | ---: |');
  });
