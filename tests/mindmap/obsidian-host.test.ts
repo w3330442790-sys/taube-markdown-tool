@@ -248,3 +248,22 @@ test('Markdown opening anchor waits for canvas readiness and aligns the owning t
  assert.deepEqual(view.events.filter((event:any)=>event.type==='select'),[{type:'select',ids:[child.id],align:'center'}]);
  assert.equal(disk(),source);
 });
+
+test('cross-document navigation expands only the current target after the canvas is ready', async () => {
+ const {view}=await fixture('# Root\n\n## 分支\n\n- Linked ^known\n',{markdown:true,wrapper:true});
+ const heading=view.doc.root.children[0], linked=heading.children[0];
+ let current=true;
+ view.revealLinkedSubpath('#^known','note.md',()=>current);
+ assert.equal(view.events.some(event=>event.type==='select'),false);
+ current=false;
+ await view.receive({type:'ready'});
+ assert.equal(view.events.some(event=>event.type==='select'),false);
+ view.revealLinkedSubpath('#'+encodeURIComponent('分支'),'note.md',()=>true);
+ assert.deepEqual(view.events.at(-1),{type:'select',ids:[heading.id],align:'center'});
+ view.revealLinkedSubpath('#^known','note.md',()=>true);
+ assert.deepEqual(view.events.at(-1),{type:'select',ids:[linked.id],align:'center'});
+ const count=view.events.length;
+ view.revealLinkedSubpath('#^unknown','note.md',()=>true);
+ view.revealLinkedSubpath('#^known','elsewhere.md',()=>true);
+ assert.equal(view.events.length,count);
+});

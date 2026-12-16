@@ -30,7 +30,7 @@ async function boot() {
   const classes={Component,Plugin,WorkspaceLeaf,FileView,TextFileView:FileView,ItemView:FileView,MarkdownView};
   globalThis.__MockMarkdownView=MarkdownView;
   for(const name of ['AbstractInputSuggest','FuzzySuggestModal','PluginSettingTab','Modal','SuggestModal','Setting','Menu','MenuItem','MarkdownRenderChild','Scope','TAbstractFile','TFile','TFolder','App','Notice'])classes[name]=class extends Component {constructor(...args){super();this.app=args[0];} register(){}};
-  const functions={getLanguage:()=> 'en',normalizePath:path=>path.replace(/^\\//,''),loadMathJax:async()=>{},loadPrism:async()=>{},moment:{locale:()=> 'en'},addIcon:()=>{},getIcon:()=>null,setIcon:()=>{},setTooltip:()=>{},finishRenderMath:()=>{},renderMath:()=>null};
+  const functions={parseLinktext(link){const index=link.indexOf('#');return index<0?{path:link,subpath:''}:{path:link.slice(0,index),subpath:link.slice(index)};},getLanguage:()=> 'en',normalizePath:path=>path.replace(/^\\//,''),loadMathJax:async()=>{},loadPrism:async()=>{},moment:{locale:()=> 'en'},addIcon:()=>{},getIcon:()=>null,setIcon:()=>{},setTooltip:()=>{},finishRenderMath:()=>{},renderMath:()=>null};
   module.exports=new Proxy({__esModule:true,...classes,...functions},{get(target,key){return target[key]??class extends Component {constructor(...args){super();this.app=args[0];}};}});
   `}));
   build.onResolve({filter:/^(react|react-dom\/client)$/},args=>({path:args.path,namespace:'react'}));
@@ -184,5 +184,41 @@ test('preview-to-map captures the visible source line and returns to reading mod
   await f.plugin.openAsMarkdown(file,leaf);
   assert.equal((requests.at(-1) as any).state.mode,'preview');
   assert.equal(scrolled,2);
+ } finally {f.cleanup();}
+});
+
+test('canvas link navigation preserves the normal path and the latest cross-map anchor', async () => {
+ const f=await boot();
+ try {
+  const destination={path:'target.md'};
+  f.app.metadataCache.getFirstLinkpathDest=(path:string)=>path==='target'?destination:{path:path+'.md'};
+  f.app.metadataCache.getCache=(path:string)=>path==='target.md'?{frontmatter:{mindmap:true}}:null;
+  const calls:string[]=[];
+  const reveals:string[]=[];
+  let release!:()=>void;
+  const first=new Promise<void>(resolve=>{release=resolve;});
+  f.app.workspace.openLinkText=async(href:string)=>{
+   calls.push(href);
+   if(href==='target#^older')await first;
+  };
+  f.app.workspace.getActiveViewOfType=()=>({
+   file:destination,
+   revealLinkedSubpath(subpath:string,_path:string,isCurrent:()=>boolean){
+    assert.equal(isCurrent(),true);
+    reveals.push(subpath);
+   }
+  });
+  const host=f.plugin.canvasHost(()=> 'source.md',f.plugin);
+  const click=(href:string)=>host.openLink(href,true,{ctrlKey:false,metaKey:false});
+  click('ordinary#Heading');
+  click('target');
+  click('#^same');
+  click('target#^older');
+  await new Promise(resolve=>setImmediate(resolve));
+  click('target#Latest');
+  release();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,['ordinary#Heading','target','#^same','target#^older','target#Latest']);
+  assert.deepEqual(reveals,['#Latest']);
  } finally {f.cleanup();}
 });

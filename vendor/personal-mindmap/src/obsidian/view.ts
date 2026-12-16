@@ -33,6 +33,7 @@ export class WmindView extends TextFileView {
   private recoverySaved='';
   private recoveryTask:Promise<void>|null=null;
   private pendingSubpath:string|null=null;
+  private pendingLinkedSubpath: {subpath:string;file:string;isCurrent:()=>boolean}|null=null;
   private canvasReady=false;
   private pendingMarkdownAnchor:{file:string;anchor:{line:number}|{path:string}}|null=null;
   private mountedPath='';
@@ -115,7 +116,7 @@ export class WmindView extends TextFileView {
     else this.emit({type:'update',text:this.currentDoc?serialize(this.currentDoc):source});
   }
   getViewData():string{return this.lastText;}
-  clear():void{this.lastText='';this.currentDoc=null;this.writer=null;this.writerFile=null;this.pendingMarkdown=null;this.sourceReadOnly=false;this.conflict=false;this.recoverySaved='';this.unmount();}
+  clear():void{this.pendingLinkedSubpath=null;this.lastText='';this.currentDoc=null;this.writer=null;this.writerFile=null;this.pendingMarkdown=null;this.sourceReadOnly=false;this.conflict=false;this.recoverySaved='';this.unmount();}
   async refreshFromSettings():Promise<void>{this.command('flush');await this.save();if(!this.conflict&&!this.pendingMarkdown)this.setViewData(this.lastText,true);}
   /** Vault.process serializes writes and checks the exact last successful disk snapshot. */
   async save(_clear?:boolean):Promise<void>{
@@ -212,6 +213,9 @@ export class WmindView extends TextFileView {
         const anchor=this.pendingMarkdownAnchor;this.pendingMarkdownAnchor=null;
         if(anchor&&anchor.file===this.file?.path)this.revealMarkdownAnchor(anchor.anchor,anchor.file);
         if(this.pendingSubpath){const subpath=this.pendingSubpath;this.pendingSubpath=null;this.revealSubpath(subpath);}
+        const linked=this.pendingLinkedSubpath;
+        this.pendingLinkedSubpath=null;
+        if(linked)this.revealLinkedSubpath(linked.subpath,linked.file,linked.isCurrent);
         return;
       }
       case 'openLink':this.openLink(m.target);return;
@@ -257,14 +261,20 @@ export class WmindView extends TextFileView {
     const visit=(node:Topic):Topic|undefined=>node.id===this.selected[0]?node:node.children?.map(visit).find(Boolean);
     return this.currentDoc?[this.currentDoc.root,...(this.currentDoc.floating??[])].map(visit).find(Boolean):undefined;
   }
-  protected revealSubpath(subpath:string):void{
+  revealLinkedSubpath(subpath:string,file:string,isCurrent:()=>boolean):void{
+    if(this.file?.path!==file||!isCurrent())return;
+    if(!this.canvasReady){this.pendingLinkedSubpath={subpath,file,isCurrent};return;}
+    this.revealSubpath(subpath,true);
+  }
+  protected revealSubpath(subpath:string,expand=false):void{
     if(!this.currentDoc){this.pendingSubpath=subpath;return;}
-    const target=subpath.replace(/^#/,'');if(!target)return;
+    let target=subpath.replace(/^#/,'');if(!target)return;
+    if(expand){try{target=decodeURIComponent(target);}catch{/* Preserve literal malformed escapes. */}}
     const flatten=(topic:Topic):Topic[]=>[topic,...(topic.children??[]).flatMap(flatten)];
     const topics=[this.currentDoc.root,...(this.currentDoc.floating??[])].flatMap(flatten);
     const normalized=(text:string)=>text.replace(/[*_`]/g,'').trim().toLocaleLowerCase();
     const topic=target.startsWith('^')?topics.find(n=>n.blockId===target.slice(1)):topics.find(n=>(n.markdown as {kind?:string}|undefined)?.kind==='heading'&&normalized(n.text)===normalized(target));
-    if(topic)this.emit({type:'select',ids:[topic.id],center:true});
+    if(topic)this.emit({type:'select',ids:[topic.id],...(expand?{align:'center'}:{center:true})});
   }
   private sourceNavigation():{source:MindDoc;md:ReturnType<typeof parseMarkdown>;lines:Map<MindNode,number>;topics:Topic[]}|null{
     if(!this.currentDoc||!this.markdownMode)return null;

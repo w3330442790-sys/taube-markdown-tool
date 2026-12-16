@@ -19,6 +19,7 @@ import {
   setTooltip,
   Plugin,
   renderMath,
+  parseLinktext,
   Scope,
   TAbstractFile,
   TFile,
@@ -73,6 +74,8 @@ export default class MindMapPlugin extends Plugin {
   viewports!: ViewportStore;
   /** 用户明确要求以 Markdown 打开的文件，跳过一次视图重定向 */
   private markdownOverride = new Set<string>();
+  private canvasNavigation = 0;
+  private anchoredMapNavigation = Promise.resolve();
   /** 脑图笔记临时以 Markdown 打开时，标签页右上角那个「以思维导图打开」按钮 */
   private mapButtons = new Map<MarkdownView, HTMLElement>();
   private markdownPositions = new WeakMap<WorkspaceLeaf,{file:string;mode:"source"|"preview";scroll:number}>();
@@ -1318,6 +1321,26 @@ export default class MindMapPlugin extends Plugin {
     return true;
   }
 
+  private openCanvasLink(href: string, sourcePath: string, newTab: boolean): void {
+    const request = ++this.canvasNavigation;
+    if (!newTab && this.revealInOpenPdf(href, sourcePath)) return;
+    const { path, subpath } = parseLinktext(href);
+    const destination = path && subpath ? this.app.metadataCache.getFirstLinkpathDest(path, sourcePath) : null;
+    if (!destination || destination.path === sourcePath || !this.isMindMapFile(destination.path)) {
+      void this.app.workspace.openLinkText(href, sourcePath, newTab);
+      return;
+    }
+    // Keep Obsidian's choice of file and tab. An older anchored open must not finish last.
+    this.anchoredMapNavigation = this.anchoredMapNavigation.then(async () => {
+      if (request !== this.canvasNavigation) return;
+      await this.app.workspace.openLinkText(href, sourcePath, newTab);
+      const view = this.app.workspace.getActiveViewOfType(MindMapView);
+      if (request === this.canvasNavigation && view?.file?.path === destination.path) {
+        view.revealLinkedSubpath(subpath, destination.path, () => request === this.canvasNavigation);
+      }
+    }).catch(error => { new Notice(String(error)); });
+  }
+
   canvasHost(sourcePath: () => string, component: Component, hoverParent?: HoverParent): CanvasHost {
     return {
       claimKeys: (el, onKey) => {
@@ -1475,8 +1498,7 @@ export default class MindMapPlugin extends Plugin {
       setTooltip: (el, text, placement) => setTooltip(el, text, { placement }),
       openLink: (href, internal, ev) => {
         const newTab = ev.metaKey || ev.ctrlKey;
-        if (internal && !newTab && this.revealInOpenPdf(href, sourcePath())) return;
-        if (internal) void this.app.workspace.openLinkText(href, sourcePath(), newTab);
+        if (internal) this.openCanvasLink(href, sourcePath(), newTab);
         else window.open(href, "_blank");
       },
       hoverLink: hoverParent
