@@ -460,13 +460,32 @@ const server = http.createServer((req, res) => {
       assert.equal(await page.getByLabel('筛选标记样式').inputValue(), 'underline');
     });
     await reset();
-    await check('highlighting an annotation pins it to the top of the sidebar', async () => {
-      await page.evaluate(() => window.view.highlightComment(3));
-      await page.waitForFunction(() => document.querySelector('.sidenote-comment-item')?.getAttribute('data-comment-timestamp') === '3');
-      const order = await page.locator('.sidenote-comment-item').evaluateAll(items => items.map(item => item.getAttribute('data-comment-timestamp')));
-      assert.equal(order[0], '3');
-      assert.equal(order.includes('1'), true);
-      assert.equal(await page.evaluate(() => document.querySelector('.sidenote-comments-list-wrapper').scrollTop), 0);
+    await check('located annotations align at the top without breaking note order', async () => {
+      await page.evaluate(() => {
+        window.view.containerEl.style.height = '480px';
+        const [, second, third] = window.plugin.comments;
+        second.startLine = 3;
+        third.startLine = 2;
+        window.view.highlightComment(3);
+      });
+      const waitForAligned = timestamp => page.waitForFunction(timestamp => {
+        const wrapper = document.querySelector('.sidenote-comments-list-wrapper');
+        const first = wrapper?.querySelector('.sidenote-comment-item');
+        const active = wrapper?.querySelector(`.active[data-comment-timestamp="${timestamp}"]`);
+        return first && active && Math.abs(wrapper.scrollTop - (active.offsetTop - first.offsetTop)) < 2;
+      }, timestamp);
+      await waitForAligned(3);
+      const order = () => page.locator('.sidenote-comment-item').evaluateAll(items => items.map(item => item.dataset.commentTimestamp));
+      assert.deepEqual(await order(), ['1', '3', '2', '4']);
+      assert.match(await page.locator('.sidenote-navigation').innerText(), /第 2／4 条/);
+      await page.getByRole('button', { name: '下一条', exact: true }).click();
+      await waitForAligned(2);
+      await page.getByRole('button', { name: '下一条', exact: true }).click();
+      await waitForAligned(4);
+      assert.deepEqual(await order(), ['1', '3', '2', '4']);
+      await page.getByRole('button', { name: '上一条', exact: true }).click();
+      await waitForAligned(2);
+      await reset();
     });
     await check('compact controls keep filters in one row and move presets into the more menu', async () => {
       const layout = await page.evaluate(() => {

@@ -178,8 +178,6 @@ class SideNoteView extends ItemView {
     private allCollapsed: boolean = false;
     private optionsCollapsed = Platform.isMobile;
     private optionsStatusEl: HTMLElement | null = null;
-    // 新增：用于记录重绘前的滚动位置
-    private lastScrollTop: number = 0;
     private activeActionMenu: HTMLElement | null = null;
     private activeActionMenuButton: HTMLElement | null = null;
     private renderGeneration = 0;
@@ -300,26 +298,49 @@ class SideNoteView extends ItemView {
 
     public highlightComment(timestamp: number) {
         this.activeCommentTimestamp = timestamp;
-        this.renderView();
-        
-        window.setTimeout(() => {
-            const wrapper = this.containerEl.querySelector<HTMLElement>(".sidenote-comments-list-wrapper");
-            if (wrapper) wrapper.scrollTop = 0;
-            const commentEl = this.containerEl.querySelector(`[data-comment-timestamp="${timestamp}"]`);
-            if (commentEl) {
-                // 修改点 1：改为 'nearest'，避免强制跳到中间
-                commentEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            }
-        }, 100);
+        this.renderView(true);
     }
 
-    public renderView() {
-        this.closeActionMenu();
-        // 修改点 2：在清空前保存滚动位置
-        const currentContainer = this.containerEl.querySelector(".sidenote-comments-list-wrapper");
-        if (currentContainer) {
-            this.lastScrollTop = currentContainer.scrollTop;
+    private scrollCommentsList(container: HTMLElement, top: number) {
+        const list = container.querySelector<HTMLElement>('.sidenote-comments-container');
+        if (!list) return;
+        list.style.removeProperty('padding-bottom');
+        // Allow a card near the end of the note to reach the top of the viewport.
+        const first = list.firstElementChild as HTMLElement;
+        const last = list.lastElementChild as HTMLElement;
+        top = Math.min(top, last.offsetTop - first.offsetTop);
+        const wrapperStyle = getComputedStyle(container);
+        const contentHeight = list.offsetHeight + parseFloat(wrapperStyle.paddingTop) + parseFloat(wrapperStyle.paddingBottom);
+        const extra = Math.ceil(top + container.clientHeight - contentHeight);
+        if (top > 0 && extra > 0) {
+            const padding = parseFloat(getComputedStyle(list).paddingBottom);
+            list.style.setProperty('padding-bottom', `${padding + extra}px`);
         }
+        container.scrollTo({ top, behavior: 'instant' });
+    }
+
+    private alignComment(container: HTMLElement, card: HTMLElement) {
+        const first = container.querySelector<HTMLElement>('.sidenote-comment-item');
+        if (first) this.scrollCommentsList(container, card.offsetTop - first.offsetTop);
+    }
+
+    private selectComment(timestamp: number, align: boolean) {
+        this.activeCommentTimestamp = timestamp;
+        const container = this.containerEl.querySelector<HTMLElement>('.sidenote-comments-list-wrapper');
+        const target = container?.querySelector<HTMLElement>(`[data-comment-timestamp="${timestamp}"]`);
+        if (!container || !target) {
+            this.renderView(align);
+            return;
+        }
+        container.querySelector('.sidenote-comment-item.active')?.removeClass('active');
+        target.addClass('active');
+        if (align) this.alignComment(container, target);
+        this.renderNavigation();
+    }
+
+    public renderView(alignActive = false) {
+        this.closeActionMenu();
+        const scrollTop = this.containerEl.querySelector('.sidenote-comments-list-wrapper')?.scrollTop ?? 0;
 
         this.containerEl.empty();
         this.containerEl.addClass("sidenote-view-container");
@@ -394,15 +415,7 @@ class SideNoteView extends ItemView {
         this.navigationEl = this.containerEl.createDiv('sidenote-navigation');
         const commentsContainer = this.containerEl.createDiv("sidenote-comments-list-wrapper");
 
-        void this.renderCommentsList(commentsContainer);
-
-        // 修改点 3：渲染后恢复滚动位置
-        if (this.lastScrollTop > 0) {
-            // 使用 setTimeout 确保 DOM 渲染完成
-            window.setTimeout(() => {
-                commentsContainer.scrollTop = this.lastScrollTop;
-            }, 0);
-        }
+        void this.renderCommentsList(commentsContainer, scrollTop, alignActive ? this.activeCommentTimestamp : null);
     }
 
     private updateOptionsStatus() {
@@ -513,14 +526,9 @@ class SideNoteView extends ItemView {
         const move = async (step: number) => {
             const target = navigation(this.visibleComments, this.activeCommentTimestamp, step);
             if (target.timestamp === null) return;
-            this.activeCommentTimestamp = target.timestamp;
-            this.containerEl.querySelectorAll<HTMLElement>('[data-comment-timestamp]').forEach(card => {
-                const active = card.dataset.commentTimestamp === String(target.timestamp);
-                card.toggleClass('active', active);
-                if (active) card.scrollIntoView({ block: 'nearest' });
-            });
-            this.renderNavigation();
-            await this.jumpToComment(this.visibleComments[target.index]);
+            const comment = this.visibleComments[target.index];
+            this.selectComment(comment.timestamp, true);
+            await this.jumpToComment(comment);
         };
         const prev = el.createEl('button', { text: '上一条' }); prev.disabled = !state.total || (hasActive && state.index === 0);
         prev.onclick = () => { void move(-1); };
@@ -558,7 +566,7 @@ class SideNoteView extends ItemView {
         } catch { new Notice("Error exporting file."); }
     }
 
-    public async renderCommentsList(container: HTMLElement) {
+    public async renderCommentsList(container: HTMLElement, scrollTop = 0, alignTimestamp: number | null = null) {
         const generation = ++this.renderGeneration;
         this.closeActionMenu();
         container.empty();
@@ -584,18 +592,10 @@ class SideNoteView extends ItemView {
 
         this.visibleComments = commentsForFile;
         this.renderNavigation();
-        // Keep the clicked annotation pinned to the top of the sidebar instead of
-        // leaving it at its document position (which is often at the bottom).
-        const activeComment = this.activeCommentTimestamp === null
-            ? undefined
-            : commentsForFile.find(c => c.timestamp === this.activeCommentTimestamp);
-        const displayComments = activeComment
-            ? [activeComment, ...commentsForFile.filter(c => c.timestamp !== activeComment.timestamp)]
-            : commentsForFile;
-        if (displayComments.length > 0) {
+        if (commentsForFile.length > 0) {
             const listEl = container.createDiv("sidenote-comments-container");
             
-            for (const comment of displayComments) {
+            for (const comment of commentsForFile) {
                 const commentEl = listEl.createDiv("sidenote-comment-item");
                 commentEl.setAttribute("data-comment-timestamp", comment.timestamp.toString());
                 commentEl.tabIndex = 0;
@@ -637,15 +637,7 @@ class SideNoteView extends ItemView {
                 }
                 
                 const jumpToComment = async () => {
-                    this.activeCommentTimestamp = comment.timestamp;
-                    const container = this.containerEl.querySelector('.sidenote-comments-list-wrapper');
-                    if (!container) return;
-                    // 保存当前的滚动位置（防止点击导致的重绘让列表跳动）
-                    this.lastScrollTop = container.parentElement?.scrollTop || 0;
-                    
-                    container.querySelectorAll('.sidenote-comment-item').forEach(el => el.removeClass('active'));
-                    commentEl.addClass('active');
-                    this.renderNavigation();
+                    this.selectComment(comment.timestamp, false);
                     await this.jumpToComment(comment); 
                 };
                 commentEl.onclick = () => void jumpToComment();
@@ -719,6 +711,14 @@ class SideNoteView extends ItemView {
                     this.openActionMenu(menuContainer, menuButton);
                 };
             }
+            if (alignTimestamp !== null && alignTimestamp === this.activeCommentTimestamp) {
+                const card = listEl.querySelector<HTMLElement>(`[data-comment-timestamp="${alignTimestamp}"]`);
+                if (card) {
+                    this.alignComment(container, card);
+                    return;
+                }
+            }
+            if (scrollTop > 0 && container.scrollTop === 0) this.scrollCommentsList(container, scrollTop);
         } else {
             const emptyStateEl = container.createDiv("sidenote-empty-state");
             const marksOnly = this.plugin.preferences.filter.content === 'marks';
