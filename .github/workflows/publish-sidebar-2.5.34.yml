@@ -1,0 +1,52 @@
+name: Publish Taube Markdown Tool 2.5.34
+on:
+  push:
+    branches: [release/publish-sidebar-2.5.34]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RELEASE_SHA: b61ed6e43c5d4ad7ec24f40bef777ed651c08f0f
+      RELEASE_VERSION: 2.5.34
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b61ed6e43c5d4ad7ec24f40bef777ed651c08f0f
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build
+      - name: Run browser checks
+        run: |
+          npx playwright install --with-deps chromium
+          BROWSER_PATH="$(node -p "require('playwright').chromium.executablePath()")" npm run test:ui
+      - name: Upload and verify release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          node -e 'const m = require("./manifest.json"); if (m.version !== process.env.RELEASE_VERSION || m.id !== "taube-markdown-tool" || m.isDesktopOnly !== false) process.exit(1)'
+          tmp="$(mktemp -d)"
+          sha256sum main.js manifest.json styles.css > "$tmp/release.sha256"
+          cat > "$tmp/notes.md" <<'EOF'
+          ## 批注栏按正文顺序定位
+
+          - 从正文定位批注时，当前批注滚到批注栏顶部。向下接着查看正文中的后续批注，向上仍可找到前面的批注。
+          - 「上一条」「下一条」同样将当前批注对齐到顶部，包括靠近文末的批注。
+
+          最低支持 Obsidian 1.8.7。已安装 Taube Markdown Tool 的设备可通过 BRAT 检查更新。
+          EOF
+          gh release create "$RELEASE_VERSION" main.js manifest.json styles.css --target "$RELEASE_SHA" --draft --title '2.5.34 · 批注栏按正文顺序定位' --notes-file "$tmp/notes.md"
+          gh release download "$RELEASE_VERSION" --dir "$tmp"
+          (cd "$tmp" && sha256sum --check release.sha256)
+          gh release edit "$RELEASE_VERSION" --draft=false --latest
+          gh release view "$RELEASE_VERSION" --json tagName,isDraft,isPrerelease,url,assets
