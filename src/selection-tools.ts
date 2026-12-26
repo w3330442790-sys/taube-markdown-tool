@@ -37,7 +37,8 @@ export function markPresentation(comment: Comment, opacity: number): { className
     const alpha = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : .2;
     return {
         className: `sidenote-highlight${comment.isOrphaned ? ' orphaned' : ''} sidenote-mark-${comment.markType || 'highlight'}`,
-        style: `--sidenote-text-color: ${color}; --sidenote-highlight-color: rgba(${r}, ${g}, ${b}, ${alpha}); ` +
+        style: (comment.timestamp < 0 && comment.markType === 'text-color' ? `--regular-text-color: ${color}; ` : '') +
+            `--sidenote-text-color: ${color}; --sidenote-highlight-color: rgba(${r}, ${g}, ${b}, ${alpha}); ` +
             `--sidenote-highlight-hover: rgba(${r}, ${g}, ${b}, ${Math.min(alpha + .15, 1)}); ` +
             `--sidenote-highlight-border: rgba(${r}, ${g}, ${b}, ${Math.min(alpha + .4, 1)});`
     };

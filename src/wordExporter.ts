@@ -358,14 +358,16 @@ function processBoundaries(state: EmitState, pos: number, children: ParagraphChi
     // Close first, so an end that coincides with another's start closes before opening.
     for (const rc of state.comments) {
         if (state.opened.has(rc.id) && rc.to <= pos) {
-            children.push(new CommentRangeEnd(rc.id));
-            children.push(new TextRun({ children: [new CommentReference(rc.id)] }));
+            if (rc.id >= 0) {
+                children.push(new CommentRangeEnd(rc.id));
+                children.push(new TextRun({ children: [new CommentReference(rc.id)] }));
+            }
             state.opened.delete(rc.id);
         }
     }
     for (const rc of state.comments) {
         if (!state.opened.has(rc.id) && rc.from <= pos && rc.to > pos) {
-            children.push(new CommentRangeStart(rc.id));
+            if (rc.id >= 0) children.push(new CommentRangeStart(rc.id));
             state.opened.add(rc.id);
         }
     }
@@ -404,6 +406,7 @@ function emitToken(state: EmitState, token: InlineToken, children: ParagraphChil
 export interface WordExportOptions {
     markdown: string;
     comments: Comment[];
+    formats?: Comment[];
     title: string;
     author?: string;
 }
@@ -422,7 +425,13 @@ export async function exportNoteToDocx(options: WordExportOptions): Promise<Word
     const activeCount = comments.filter((c) => !c.isOrphaned && c.selectedText).length;
 
     const blocks = parseBlocks(markdown);
-    const state: EmitState = { opened: new Set(), comments: resolved };
+    // Negative ids split runs for formatting without emitting Word comment references.
+    const formats = (options.formats ?? []).flatMap((comment, index) => {
+        const { absoluteFrom: from, absoluteTo: to } = comment;
+        if (from === undefined || to === undefined || markdown.slice(from, to) !== comment.selectedText) return [];
+        return [{ id: -1-index, from, to, comment }];
+    });
+    const state: EmitState = { opened: new Set(), comments: resolved.concat(formats) };
 
     const paragraphs: Paragraph[] = [];
 

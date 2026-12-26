@@ -2159,3 +2159,11 @@ body.mt-drag-cursor * { cursor: grabbing !important; }
     .sidenote-modal-floating .sidenote-icon-btn { width: 24px; height: 26px; }
     .sidenote-modal-floating button.sidenote-update-btn { padding: 0 9px; }
 }
+.sidenote-highlight[data-regular-color] { cursor: text; }
+.sidenote-highlight[data-regular-color],
+.sidenote-highlight[data-regular-color] .sidenote-highlight { color: var(--regular-text-color); }
+.sidenote-highlight[data-format-index].sidenote-mark-bold { color: inherit; }
+.sidenote-selection-toolbar [data-sidenote-action="comment"] {
+    color: var(--interactive-accent);
+    background: var(--background-modifier-hover);
+}

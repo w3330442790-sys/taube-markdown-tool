@@ -1,3 +1,5 @@
+import { TextFormats } from './text-formats';
+import { Text as FormatDocument } from '@codemirror/state';
 import { ItemView, WorkspaceLeaf, TFile, TFolder, App, MarkdownView, Notice, ViewStateResult, Setting, PluginSettingTab, MarkdownRenderer, setIcon, Component, normalizePath, Platform, Editor } from "obsidian";
 import { Comment, CommentManager, sourceFingerprint, mapCommentChange } from "./commentManager";
 import { mapSyncRange, mapSyncRangeAfterWhitespaceDeletion, repairMindmapMarkdown, type SourceSpan } from '../vendor/personal-mindmap/src/fusion/markdown';
@@ -1703,9 +1705,9 @@ class SideNoteSettingTab extends PluginSettingTab {
 export default class SideNote extends MindmapPluginBase {
     private pendingAnchorSaves=new Set<string>();
     getMarkdownTextMarks(path: string): SourceTextMark[] {
-        if (!this.commentManager || !this.toolSettings.showHighlights) return [];
+        if (!this.commentManager) return [];
         const marks: SourceTextMark[] = [];
-        for (const comment of this.commentManager.getCommentsForFile(path)) {
+        for (const comment of this.visibleMarks(path)) {
             const { absoluteFrom: from, absoluteTo: to, selectedText: text, isOrphaned } = comment;
             const format = comment.markType ?? 'highlight';
             if (isOrphaned || format === 'none' || from === undefined || to === undefined) continue;
@@ -2299,9 +2301,9 @@ export default class SideNote extends MindmapPluginBase {
 
             const span = createSpan();
             span.className = className;
-            span.setAttribute("data-comment-timestamp", comment.timestamp.toString());
-            span.setAttribute("aria-label", comment.comment ? `批注：${comment.comment}` : "批注标记");
-            span.setAttribute("role", "button");
+            for (const [key, value] of Object.entries(this.markAttributes(comment))) span.setAttribute(key, value);
+            if (comment.timestamp >= 0) span.setAttribute("aria-label", comment.comment ? `批注：${comment.comment}` : "批注标记");
+            if (comment.markType !== "text-color" || comment.timestamp >= 0) span.setAttribute("role", "button");
             if (presentation.style) span.setAttribute("style", presentation.style);
             span.textContent = text.slice(localStart, localEnd);
             fragment.appendChild(span);
@@ -2313,10 +2315,10 @@ export default class SideNote extends MindmapPluginBase {
 
     private applyReadingViewHighlightsToSection(root: HTMLElement, state: ReadingViewSectionState) {
         this.unwrapReadingViewHighlights(root);
-        if (!this.commentManager || !this.toolSettings.showHighlights) return;
+        if (!this.commentManager) return;
 
         const lineDriftTolerance = 3;
-        const comments = this.commentManager.getCommentsForFile(state.sourcePath)
+        const comments = this.visibleMarks(state.sourcePath)
             .filter(comment =>
                 !comment.isOrphaned &&
                 comment.startLine <= state.lineEnd + lineDriftTolerance &&
@@ -2337,7 +2339,11 @@ export default class SideNote extends MindmapPluginBase {
                 ? sectionText.length
                 : this.getOffsetInReadingSection(state, sectionText, comment.endLine, comment.endChar);
             const sourceFragment = sectionText.slice(localFrom, Math.max(localFrom, localTo));
-            const candidates = this.getReadingSearchVariants(comment.selectedText, sourceFragment);
+            if (comment.timestamp < 0) {
+                if (comment.startLine > state.lineEnd || comment.endLine < state.lineStart || !sourceFragment) return;
+                if (!comment.selectedText.includes(sourceFragment)) return;
+            }
+            const candidates = this.getReadingSearchVariants(comment.timestamp < 0 ? sourceFragment : comment.selectedText, sourceFragment);
             const expectedStart = sectionText.length > 0
                 ? Math.round((localFrom / sectionText.length) * model.text.length)
                 : 0;
@@ -2377,7 +2383,7 @@ export default class SideNote extends MindmapPluginBase {
     }
 
     private getReadingHighlight(target: EventTarget | null): HTMLElement | null {
-        return target instanceof HTMLElement ? target.closest(".sidenote-reading-highlight") : null;
+        return target instanceof HTMLElement ? target.closest(".sidenote-reading-highlight[data-comment-timestamp]") : null;
     }
 
     private getAnyCommentHighlight(target: EventTarget | null): HTMLElement | null {
@@ -2517,6 +2523,61 @@ export default class SideNote extends MindmapPluginBase {
         }
     }
 
+    private formats?: TextFormats;
+
+    private async loadFormats() {
+        const dir = this.manifest.dir ?? this.app.vault.configDir + '/plugins/' + this.manifest.id;
+        this.formats = new TextFormats(this.app.vault.adapter, dir + '/text-formats.json',
+            () => { new Notice('常规格式文件读写失败，格式未保存'); });
+        await this.formats.load();
+    }
+
+    private visibleMarks(path: string) {
+        const annotations = this.toolSettings.showHighlights ? this.commentManager.getCommentsForFile(path) : [];
+        return annotations.concat(this.formats?.display(path) ?? []);
+    }
+
+    private markAttributes(mark: Comment): Record<string, string> {
+        if (mark.timestamp >= 0) return { 'data-comment-timestamp': String(mark.timestamp) };
+        if (mark.markType === 'text-color') return { 'data-regular-color': 'true' };
+        return { 'data-format-index': String(-1 - mark.timestamp) };
+    }
+
+    private formatAt(target: EventTarget | null) {
+        if (!(target instanceof Element) || target.closest('[data-comment-timestamp]')) return null;
+        const el = target.closest<HTMLElement>('[data-format-index]');
+        if (!el) return null;
+        const mark = this.formats?.lookup(Number(el.dataset.formatIndex));
+        return mark ? { el, mark } : null;
+    }
+
+    private applyRegular(path: string, doc: EditorText, from: number, to: number, type: CommentMarkType, color: string) {
+        this.formats?.apply(path, doc, from, to, type, color);
+        this.hideSelectionToolbars();
+        this.refreshEditorDecorations();
+    }
+
+    private async regularAction(mark: Comment, type?: CommentMarkType, color?: string) {
+        const { filePath, selectedText, absoluteFrom: from, absoluteTo: to } = mark;
+        if (from === undefined || to === undefined) return;
+        const read = async () => this.getEditorTextForFile(filePath) ?? (await this.app.vault.adapter.read(filePath)).replace(/\r\n/g, '\n');
+        const text = await read();
+        if (text.slice(from, to) !== selectedText) { new Notice('原文已变化，请重新选择'); return; }
+        if (type) {
+            this.applyRegular(filePath, FormatDocument.of(text.split('\n')), from, to, type, color || this.toolSettings.highlightColor);
+            return;
+        }
+        const existing = this.findCommentForRange(filePath, selectedText, from, to, mark.startLine, mark.startChar, mark.endLine, mark.endChar);
+        if (existing) { new CommentModal(this.app, this, { mode: 'edit', comment: existing }).open(); return; }
+        new CommentModal(this.app, this, { mode: 'add', selectedText, filePath, anchorFrom: from, anchorTo: to,
+            initialMarkType: mark.markType, initialColor: mark.color,
+            onSubmitAdd: async (body, chosenColor, style) => {
+                if (await read() !== text) throw Error('原文已变化');
+                const anchored = rebindComment({ ...mark, timestamp: Date.now() }, text, from, to, await generateHash(selectedText));
+                await this.addComment({ ...anchored, comment: body, color: chosenColor, markType: style });
+            } }).open();
+    }
+
     private quickToolbarRequest = 0;
 
     private async showCommentTools(event: MouseEvent, highlight: HTMLElement, comment: Comment) {
@@ -2526,18 +2587,20 @@ export default class SideNote extends MindmapPluginBase {
         const request = ++this.quickToolbarRequest;
         const rects = Array.from(highlight.getClientRects());
         const anchor = rects.find(r => event.clientY >= r.top && event.clientY <= r.bottom) ?? highlight.getBoundingClientRect();
-        await this.activateViewAndHighlightComment(comment.timestamp);
+        const regular = comment.timestamp < 0;
+        if (!regular) await this.activateViewAndHighlightComment(comment.timestamp);
         if (request !== this.quickToolbarRequest || !this.toolSettings.enableSelectionToolbar ||
-            document.querySelector('.sidenote-modal-floating') || !this.comments.includes(comment)) return;
+            document.querySelector('.sidenote-modal-floating') || (!regular && !this.comments.includes(comment))) return;
 
         const bar = document.body.createDiv('sidenote-selection-toolbar sidenote-quick-toolbar');
         bar.setAttribute('role', 'toolbar');
-        bar.setAttribute('aria-label', '批注工具栏');
+        bar.setAttribute('aria-label', regular ? '常规格式工具栏' : '批注工具栏');
         bar.onmousedown = e => e.preventDefault();
         const baseline = commentEditVersion(comment);
         const apply = async (type: CommentMarkType, color = comment.color) => {
             this.hideSelectionToolbars();
             try {
+                if (regular) { await this.regularAction(comment, type, color); return; }
                 await this.editComment(comment.timestamp, comment.comment, color, type, '批注样式已更新', baseline);
             } catch { new Notice('样式未更新，请重新点击原文后重试'); }
         };
@@ -2570,11 +2633,13 @@ export default class SideNote extends MindmapPluginBase {
             button.setAttribute('aria-pressed', String(selected));
         }
         bar.createDiv('sidenote-toolbar-divider');
-        action('message-square', '编辑批注', () => new CommentModal(this.app, this, { mode: 'edit', comment }).open());
+        if (regular) action('message-square-plus', '添加批注', () => { void this.regularAction(comment).catch(() => new Notice('无法读取原文')); });
+        else action('message-square', '编辑批注', () => new CommentModal(this.app, this, { mode: 'edit', comment }).open());
         action('copy', '复制原文', () => {
             void navigator.clipboard.writeText(comment.selectedText).then(() => new Notice('原文已复制'), () => new Notice('复制失败'));
         });
-        action('trash-2', '删除批注', () => {
+        if (regular) action('eraser', '清除常规格式', () => void apply('none'));
+        else action('trash-2', '删除批注', () => {
             this.hideSelectionToolbars();
             void this.deleteComment(comment.timestamp, comment.filePath).catch(() => new Notice('删除失败，批注已保留'));
         }).classList.add('sidenote-btn-danger');
@@ -2591,6 +2656,11 @@ export default class SideNote extends MindmapPluginBase {
 
     private registerReadingViewInteractions() {
         this.registerDomEvent(document, "click", (event) => {
+            const formatted = this.formatAt(event.target);
+            if (formatted && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !formatted.el.closest('a')) {
+                void this.showCommentTools(event, formatted.el, formatted.mark);
+                return;
+            }
             const highlight = this.getReadingHighlight(event.target);
             if (!highlight) return;
             if (highlight.closest('a') && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
@@ -2949,6 +3019,11 @@ export default class SideNote extends MindmapPluginBase {
             finalHeadingPath = this.getHeadingPath(fullDocText, globalStartLine);
         }
 
+        if (skipModal) {
+            this.applyRegular(filePath, tableCellContext?.sourceDoc ?? doc, globalAbsoluteFrom, globalAbsoluteTo, markType, resolvedColor);
+            return;
+        }
+
         const existingComment = this.findCommentForRange(
             filePath,
             selectedText,
@@ -2961,11 +3036,7 @@ export default class SideNote extends MindmapPluginBase {
         );
         if (existingComment) {
             this.hideSelectionToolbars();
-            if (skipModal) {
-                await this.editComment(existingComment.timestamp, existingComment.comment, markType === 'none' ? existingComment.color : resolvedColor, markType, markType === 'none' ? '已清除标记，批注已保留' : '批注样式已更新');
-            } else {
-                new CommentModal(this.app, this, { mode: 'edit', comment: existingComment }).open();
-            }
+            new CommentModal(this.app, this, { mode: 'edit', comment: existingComment }).open();
             return;
         }
 
@@ -3001,11 +3072,6 @@ export default class SideNote extends MindmapPluginBase {
             editorView.dispatch({ effects: [forceUpdateEffect.of(null)] });
             this.hideSelectionToolbars();
         };
-
-        if (skipModal) {
-            await createComment("", resolvedColor);
-            return;
-        }
 
         new CommentModal(this.app, this, {
             mode: 'add',
@@ -3175,7 +3241,7 @@ export default class SideNote extends MindmapPluginBase {
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
             acceptNode(node) {
                 const parent = node.parentElement;
-                if (!node.textContent || parent?.closest(".sidenote-table-highlight, svg, .table-col-drag-handle, .table-row-drag-handle")) {
+                if (!node.textContent || parent?.closest("svg, .table-col-drag-handle, .table-row-drag-handle")) {
                     return NodeFilter.FILTER_REJECT;
                 }
                 return NodeFilter.FILTER_ACCEPT;
@@ -3205,7 +3271,7 @@ export default class SideNote extends MindmapPluginBase {
             const after = text.slice(localEnd);
             const span = createSpan();
             span.className = presentation.className;
-            span.setAttribute("data-comment-timestamp", comment.timestamp.toString());
+            for (const [key, value] of Object.entries(this.markAttributes(comment))) span.setAttribute(key, value);
             if (presentation.style) span.setAttribute("style", presentation.style);
             span.textContent = middle;
 
@@ -3222,12 +3288,12 @@ export default class SideNote extends MindmapPluginBase {
     public applyRenderedTableHighlights(view: EditorView) {
         if (!this.commentManager) return;
         const filePath = this.getFilePathForEditorView(view);
-        if (!filePath || !this.toolSettings.showHighlights) return;
+        if (!filePath) return;
 
         const widgets = Array.from(view.dom.querySelectorAll<HTMLElement>(".cm-table-widget"));
         if (!widgets.length) return;
         widgets.forEach(widget => this.unwrapRenderedTableHighlights(widget));
-        const comments = this.commentManager.getCommentsForFile(filePath).filter(comment => !comment.isOrphaned && comment.selectedText);
+        const comments = this.visibleMarks(filePath).filter(comment => !comment.isOrphaned && comment.selectedText);
         if (!comments.length) return;
         const { lines, blocks } = this.getTableSource(view.state.doc);
         const widgetsByStartLine = new Map(widgets.map(widget => [this.getTableStartLine(view, widget), widget]));
@@ -3742,6 +3808,12 @@ export default class SideNote extends MindmapPluginBase {
             const docText = editor.getValue();
             const absoluteFrom = editor.posToOffset(cursorStart);
             const absoluteTo = editor.posToOffset(cursorEnd);
+            if (skipModal) {
+                const cm = (editor as EditorWithCodeMirror).cm;
+                if (cm?.dom.closest('.cm-table-widget')) return this.handleAddCommentFromEditorView(cm, markType, initialColor, true);
+                this.applyRegular(filePath, FormatDocument.of(docText.split('\n')), absoluteFrom, absoluteTo, markType, resolvedColor);
+                return;
+            }
             const occurrenceIndex = this.getOccurrenceIndex(docText, selection, absoluteFrom);
             const headingPath = this.getHeadingPath(docText, cursorStart.line);
             
@@ -3760,34 +3832,7 @@ export default class SideNote extends MindmapPluginBase {
             );
             if (existingComment) {
                 this.hideSelectionToolbars();
-                if (skipModal) {
-                    await this.editComment(existingComment.timestamp, existingComment.comment, markType === 'none' ? existingComment.color : resolvedColor, markType, markType === 'none' ? '已清除标记，批注已保留' : '批注样式已更新');
-                } else {
-                    new CommentModal(this.app, this, { mode: 'edit', comment: existingComment }).open();
-                }
-                return;
-            }
-
-            if (markType === 'none') {
-                new Notice('请完整选中一条已有标记的原文；清除标记会保留批注。');
-                return;
-            }
-            
-            if (skipModal) {
-                const selectedTextHash = await generateHash(selection);
-                const newComment: Comment = {
-                    filePath: filePath, startLine: cursorStart.line, startChar: cursorStart.ch,
-                    endLine: cursorEnd.line, endChar: cursorEnd.ch,
-                    absoluteFrom, absoluteTo, occurrenceIndex, headingPath,
-                    selectedText: selection,
-                    selectedTextHash: selectedTextHash, comment: "", timestamp: Date.now(), isOrphaned: false,
-                    contextBefore: before,
-                    contextAfter: after,
-                    markType: markType,
-                    color: resolvedColor
-                };
-                await this.addComment(newComment);
-                this.hideSelectionToolbars();
+                new CommentModal(this.app, this, { mode: 'edit', comment: existingComment }).open();
                 return;
             }
 
@@ -3828,6 +3873,7 @@ export default class SideNote extends MindmapPluginBase {
         CommentModal.closeActive();
         await this.loadPluginData();
         await this.loadPreferences();
+        await this.loadFormats();
         const identity = (this.app as App & { appId?: string }).appId || this.app.vault.getName();
         this.drafts = new DraftStore(window.localStorage, identity);
         this.commentManager = new CommentManager(this.comments);
@@ -3909,7 +3955,7 @@ export default class SideNote extends MindmapPluginBase {
         this.addCommand({ id: 'confirm-rebind', name: '确认重新绑定到选中文字', editorCallback: (editor, view) => { if (view.file) this.confirmRebind(editor, view.file.path); } });
         this.addCommand({ id: 'open-selection-toolbar', name: '打开文字工具栏', editorCallback: editor => this.openSelectionToolbar(editor) });
         this.addCommand({ id: 'red-selected-text', name: '为选中内容标红文字', editorCallback: (editor, view) => this.handleAddComment(editor, view, 'text-color', '#dc2626', true) });
-        this.addCommand({ id: 'clear-selected-mark', name: '清除所选标记（保留批注）', editorCallback: (editor, view) => this.handleAddComment(editor, view, 'none', undefined, true) });
+        this.addCommand({ id: 'clear-selected-mark', name: '清除常规格式（保留批注）', editorCallback: (editor, view) => this.handleAddComment(editor, view, 'none', undefined, true) });
         this.addCommand({ id: 'reload-annotations', name: '重新加载并自动校验批注', callback: () => { void this.refreshCommentData(true).catch(() => new Notice('刷新批注数据失败，原文件已保留，请重试')); } });
         this.addCommand({ id: 'repair-orphans', name: '批量修复定位异常', callback: () => { void this.repairOrphanedComments(); } });
         this.addCommand({ id: 'block-move-up', name: '上移当前块（段落 / 列表项 / 标题）', editorCallback: editor => this.moveActiveBlock('up', editor) });
@@ -4023,7 +4069,7 @@ export default class SideNote extends MindmapPluginBase {
                 };
                 menu.addItem(item => item.setTitle('打开文字工具栏').setIcon('text-cursor-input').onClick(() => { if (restoreSelection()) this.openSelectionToolbar(editor); }));
                 menu.addItem(item => item.setTitle('文字标红').setIcon('baseline').onClick(() => { if (restoreSelection()) void this.handleAddComment(editor, view, 'text-color', '#dc2626', true); }));
-                menu.addItem(item => item.setTitle('清除所选标记（保留批注）').setIcon('eraser').onClick(() => { if (restoreSelection()) void this.handleAddComment(editor, view, 'none', undefined, true); }));
+                menu.addItem(item => item.setTitle('清除常规格式（保留批注）').setIcon('eraser').onClick(() => { if (restoreSelection()) void this.handleAddComment(editor, view, 'none', undefined, true); }));
                 if (this.pendingRebind) menu.addItem(item => item.setTitle('绑定到待修复批注').setIcon('link').onClick(() => { if (view.file) this.confirmRebind(editor, view.file.path); }));
                 menu.addItem((item) => {
                     item.setTitle("添加高亮").setIcon("message-square").onClick(() => this.handleAddComment(editor, view, 'highlight', undefined, true));
@@ -4061,6 +4107,7 @@ export default class SideNote extends MindmapPluginBase {
         }));
         this.registerEvent(this.app.vault.on('rename', async (file, oldPath) => {
             if ((file instanceof TFile && file.extension.toLowerCase() === 'md') || file instanceof TFolder) {
+                this.formats?.rename(oldPath, file.path);
                 try { await this.handleNoteRename(oldPath, file.path); }
                 catch (error) { console.error('更新批注路径失败', error); new Notice('批注路径暂未保存，原数据已保留，正在后台重试。'); }
             }
@@ -4162,6 +4209,7 @@ export default class SideNote extends MindmapPluginBase {
             await this.commentManager.addComment(newComment);
             try { await this.saveCommentsForSingleFile(newComment.filePath); }
             catch (error) { this.commentManager.deleteComment(newComment.timestamp); throw error; }
+            this.formats?.convert(newComment.filePath, newComment.absoluteFrom, newComment.absoluteTo);
             this.refreshViews(); this.refreshEditorDecorations(); this.scheduleRenderedTableHighlights();
             new Notice('批注已添加');
         });
@@ -4253,7 +4301,7 @@ export default class SideNote extends MindmapPluginBase {
         try {
             const markdown = await this.app.vault.read(file);
             const comments = this.commentManager.getCommentsForFile(file.path);
-            const result = await exportNoteToDocx({ markdown, comments, title: file.basename });
+            const result = await exportNoteToDocx({ markdown, comments, formats: this.formats?.display(file.path), title: file.basename });
             const buffer = await result.blob.arrayBuffer();
             const outPath = normalizePath(file.path.replace(/\.md$/i, "") + ".docx");
             await this.app.vault.adapter.writeBinary(outPath, buffer);
@@ -4628,15 +4676,18 @@ export default class SideNote extends MindmapPluginBase {
                     commentButton.setAttribute('aria-label', commentButton.title);
                 }
 
-                const activeMarkType = existingComment?.markType || 'highlight';
+                const context = filePath && plugin.getTableCellContextForEditorView(this.view, filePath);
+                const offset = context ? context.sourceDoc.line(context.sourceLine + 1).from + context.cell.contentStart : 0;
+                const styles = plugin.formats?.items.filter(f => f.filePath === filePath && f.from <= selection.from + offset && f.to >= selection.to + offset) ?? [];
+
                 this.toolbar.querySelectorAll<HTMLButtonElement>('.sidenote-toolbar-btn[data-mark-type]:not([data-sidenote-action="comment"])')
                     .forEach((button) => {
-                        const active = Boolean(existingComment) && button.dataset.markType === activeMarkType;
+                        const active = styles.some(f => f.style === button.dataset.markType);
                         button.classList.toggle('active', active);
                         button.setAttribute('aria-pressed', active ? 'true' : 'false');
                     });
 
-                const activeColor = (activeMarkType === 'text-color' ? undefined : existingComment?.color)
+                const activeColor = styles.find(f => f.style === 'highlight')?.color
                     || plugin.toolSettings.highlightColor || DEFAULT_SETTINGS.highlightColor;
                 const toolbarColorPicker = this.toolbar.querySelector<HTMLInputElement>('.sidenote-toolbar-color-picker');
                 if (toolbarColorPicker && /^#[0-9a-f]{6}$/i.test(activeColor)) toolbarColorPicker.value = activeColor;
@@ -4747,7 +4798,7 @@ export default class SideNote extends MindmapPluginBase {
 
                 const redBtn = createBtn('baseline', '文字标红', 'text-color', true);
                 redBtn.setAttribute('data-sidenote-action', 'red');
-                const clearBtn = createBtn('eraser', '清除所选标记（保留批注）', 'none', true);
+                const clearBtn = createBtn('eraser', '清除常规格式（保留批注）', 'none', true);
 
                 this.toolbar.appendChild(redBtn);
                 const { positionPalette } = addFontColorPicker(this.toolbar, lastFontColor, applyFontColor, { compact: true });
@@ -4762,7 +4813,6 @@ export default class SideNote extends MindmapPluginBase {
                 this.toolbar.appendChild(highlighterBtn);
                 this.toolbar.appendChild(underlineBtn);
                 this.toolbar.appendChild(strikethroughBtn);
-                this.toolbar.appendChild(commentBtn);
                 this.toolbar.appendChild(clearBtn);
 
                 const existingIndicator = createSpan();
@@ -4846,6 +4896,8 @@ export default class SideNote extends MindmapPluginBase {
 
                 customColorWrapper.appendChild(colorPicker);
                 this.toolbar.appendChild(customColorWrapper);
+                this.toolbar.appendChild(divider.cloneNode());
+                this.toolbar.appendChild(commentBtn);
                 if (!activeCircle) updateActiveCircle(customColorWrapper);
             }
         });
@@ -4960,7 +5012,12 @@ export default class SideNote extends MindmapPluginBase {
                 if (comment) void plugin.showCommentTools(event, highlight, comment);
             };
             update(update: ViewUpdate) {
-                const movedByDrag = update.transactions.some(transaction => transaction.effects.some(effect => effect.is(blockMoveEffect)));
+                const move = update.transactions.flatMap(tr => tr.effects).find(effect => effect.is(blockMoveEffect));
+                const movedByDrag = Boolean(move);
+                if (update.docChanged && !this.view.dom.closest('.cm-table-widget')) {
+                    const path = plugin.getFilePathForEditorView(this.view);
+                    if (path) plugin.formats?.map(path, update, move ? (a,b) => mapPlanRange(move.value, a, b) : undefined);
+                }
                 if (update.docChanged && !movedByDrag) plugin.mapCommentPositionsFromView(update);
                 const refresh = update.docChanged || update.transactions.some(tr => tr.effects.some(e => e.is(forceUpdateEffect)));
                 if (refresh) {
@@ -4970,12 +5027,12 @@ export default class SideNote extends MindmapPluginBase {
             }
             buildDecorations(view: EditorView): DecorationSet {
                 const builder = new RangeSetBuilder<Decoration>();
-                if (!plugin.toolSettings.showHighlights) return builder.finish();
+
                 
                 const filePath = plugin.getFilePathForEditorView(view);
                 if (!filePath) return builder.finish();
 
-                const comments = plugin.commentManager.getCommentsForFile(filePath);
+                const comments = plugin.visibleMarks(filePath);
                 if (!comments.length) return builder.finish();
                 const doc = view.state.doc;
                 const decorationsArray: Array<{from: number, to: number, decoration: Decoration}> = [];
@@ -5003,7 +5060,7 @@ export default class SideNote extends MindmapPluginBase {
 
                         if (from >= 0 && to <= doc.length && from < to && doc.sliceString(from, to) === comment.selectedText) {
                             const presentation = plugin.getCommentHighlightPresentation(comment);
-                            const attributes: Record<string, string> = { 'data-comment-timestamp': comment.timestamp.toString() };
+                            const attributes = plugin.markAttributes(comment);
                             if (presentation.style) attributes.style = presentation.style;
                             decorationsArray.push({
                                 from,
@@ -5039,7 +5096,7 @@ export default class SideNote extends MindmapPluginBase {
                         
                         if (!comment.isOrphaned && doc.sliceString(from, to) !== comment.selectedText) return;
                         if (from >= 0 && to <= doc.length && from < to) {
-                            const attributes: Record<string, string> = { 'data-comment-timestamp': comment.timestamp.toString() };
+                            const attributes = plugin.markAttributes(comment);
                             const presentation = markPresentation(comment, plugin.toolSettings.highlightOpacity);
                             attributes.style = presentation.style;
                             decorationsArray.push({
