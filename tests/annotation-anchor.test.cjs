@@ -102,10 +102,11 @@ test('duplicate text unique inside its stored heading section rebinds after edit
   assert.equal(comment.absoluteFrom, after.lastIndexOf('Same line'));
 });
 
-test('batch repair prefers intact offsets, then unique text, and refreshes anchors', async () => {
+test('batch repair prefers version-verified offsets, then unique text, and refreshes anchors', async () => {
   const source = '# S\n\n- Same\n  note A\n- Same\n  note B\n\nUnique phrase\n\nAnother unique\n';
   const second = source.lastIndexOf('Same');
   const keep = anchored(source, 'Same', { occurrenceIndex: 1, headingPath: ['S'], absoluteFrom: second, absoluteTo: second + 4, contextBefore: '- stale', contextAfter: '\n  stale' });
+  keep.anchorSourceFingerprint = mod.exports.sourceFingerprint(source);
   keep.isOrphaned = true;
   const ambiguous = anchored(source, 'Same', { occurrenceIndex: 0, headingPath: ['S'], absoluteFrom: 0, absoluteTo: 0, contextBefore: '- stale', contextAfter: '\n  stale' });
   ambiguous.isOrphaned = true;
@@ -195,4 +196,54 @@ test('folder rename migrates descendants on path boundaries and preserves unrela
   assert.deepEqual(comments.map(comment => comment.filePath), ['renamed/a.md', 'renamed/nested/b.md', ...paths.slice(2)]);
   manager.renameFile('renamed/a.md', 'renamed/new.md');
   assert.equal(comments[0].filePath, 'renamed/new.md');
+});
+
+test('two identical Chinese labels retain distinct anchors after reorder, extra occurrence and edits', async () => {
+  const a = '本段为第一组检查结果，示例词，相关材料见附表。';
+  const b = '本段为第二组复核记录，示例词，待处理清单如下。';
+  const original = a+'\n'+b;
+  const next = '另有示例词\n'+b.replace('待处理','复核后处理')+'\n'+a.replace('相关材料','附件');
+  const first = anchored(original,'示例词');
+  const second = anchored(original,'示例词',{timestamp:456,absoluteFrom:original.lastIndexOf('示例词'),absoluteTo:original.lastIndexOf('示例词')+3,contextBefore:original.split('示例词').slice(0,2).join('示例词'),contextAfter:'，待处理清单如下。'});
+  await new CommentManager([first,second]).updateCommentCoordinatesForFile(next,'note.md');
+  assert.deepEqual([first.startLine,second.startLine],[2,1]);
+  assert.ok(!first.isOrphaned && !second.isOrphaned);
+});
+
+test('two identical sentences require two independent neighbouring passages to distinguish them', async () => {
+  const line='相同的一行文字，示例词，后续也完全相同。';
+  const before='这是独有的上一段内容\n'+line+'\n这是独有的下一段内容';
+  const after='其他段落\n'+line+'\n无关内容\n# 移动后\n'+before;
+  const c=anchored(before,'示例词',{isOrphaned:true});
+  await new CommentManager([c]).repairOrphanedComments(after,'note.md');
+  assert.equal(c.isOrphaned,false);
+  assert.equal(c.absoluteFrom,after.lastIndexOf('示例词'));
+});
+
+test('an old offset, same title and equal context do not break ties in batch repair', async () => {
+  const text='# 相同标题\n词条\n# 相同标题\n词条';
+  const c=anchored(text,'词条',{headingPath:['相同标题'],contextBefore:'',contextAfter:'',isOrphaned:true,anchorSourceFingerprint:'different'});
+  await new CommentManager([c]).repairOrphanedComments(text,'note.md');
+  assert.ok(c.isOrphaned);
+});
+
+test('a deleted duplicate cannot steal a verified location, and occupied candidates are flagged', async () => {
+  const content='第一段专属描述文字，词条。';
+  const verified=anchored(content,'词条',{anchorSourceFingerprint:mod.exports.sourceFingerprint(content)});
+  const lost={...verified,timestamp:456,isOrphaned:true,anchorSourceFingerprint:'old',occurrenceCount:2};
+  const manager=new CommentManager([verified,lost]);
+  await manager.updateCommentCoordinatesForFile(content,'note.md');
+  assert.ok(lost.isOrphaned && !verified.isOrphaned);
+  assert.equal(manager.repairCandidates(content,lost)[0].occupied,true);
+});
+
+test('when two unverified quotes compete for one candidate the result is independent of iteration order', async () => {
+  for(const reverse of [true,false]){
+    const source='第一段专属描述文字，词条。';
+    const a=anchored(source,'词条',{absoluteFrom:0,absoluteTo:2,isOrphaned:true});
+    const b={...a,absoluteFrom:40,absoluteTo:42,timestamp:456};
+    const result=await new CommentManager(reverse?[a,b]:[b,a]).repairOrphanedComments(source,'note.md');
+    assert.equal(result.repaired,0);
+    assert.equal(a.absoluteFrom,0);assert.equal(b.absoluteFrom,40);
+  }
 });

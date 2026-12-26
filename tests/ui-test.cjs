@@ -201,6 +201,55 @@ const server = http.createServer((req, res) => {
       });
       assert.equal(result.rejected,true);assert.equal(result.unchanged,true);assert.deepEqual(result.remaining,[2,3,4]);await reset();
     });
+    await check('choose a duplicate by preview, reject stale content, preserve the original body and style', async () => {
+      await page.evaluate(() => {
+        window.noteText='第一段 乙方证\n第二段 乙方证';
+        window.editor.getValue=()=>window.noteText;
+        const plugin=window.plugin;
+        Object.assign(plugin.comments[1],{absoluteFrom:4,absoluteTo:7,startLine:0,startChar:4,endLine:0,endChar:7});
+        plugin.comments.splice(3);
+        window.view.renderView();
+      });
+      const open=()=>page.locator('.sidenote-orphan-indicator').click();
+      const positions=page.locator('.sidenote-repair-row');
+      const confirm=page.getByRole('button',{name:'确认绑定',exact:true});
+      await open();
+      assert.equal(await positions.count(),2);
+      assert.ok(await positions.first().isDisabled());
+      assert.ok(await confirm.isDisabled());
+      await positions.last().click();
+      await page.evaluate(()=>{window.noteText+='变更';});
+      await confirm.click();
+      await page.waitForFunction(()=>window.notices.some(n=>n.includes('重新打开候选列表')));
+      assert.equal(await page.evaluate(()=>window.plugin.comments[2].isOrphaned),true);
+      await page.evaluate(()=>document.querySelector('.modal-container').remove());
+      await open();
+      await positions.last().click();
+      await confirm.click();
+      await page.locator('.sidenote-repair').waitFor({state:'detached'});
+      const c=await page.evaluate(()=>window.plugin.comments[2]);
+      assert.deepEqual([c.isOrphaned,c.startLine,c.startChar,c.comment,c.timestamp,c.color,c.markType],
+        [false,1,4,'批注3',3,'#f59e0b','highlight']);
+      await reset();
+    });
+    await check('reading view keeps equal quotes in their own section and occurrence',async()=>{
+      const hits=await page.evaluate(()=>{
+        const plugin=window.plugin;
+        plugin.toolSettings.showHighlights=true;
+        const root=document.body.createDiv();
+        const source='重复 **很长的一段内容** 重复';
+        const start=source.lastIndexOf('重复');
+        plugin.comments.splice(1);
+        Object.assign(plugin.comments[0],{selectedText:'重复',startLine:1,endLine:1,startChar:start,endChar:start+2});
+        root.textContent='重复 很长的一段内容 重复';
+        const section={sourcePath:'note.md',sourceText:source,lineStart:0,lineEnd:0};
+        plugin.applyReadingViewHighlightsToSection(root,section);
+        const wrong=root.querySelectorAll('.sidenote-reading-highlight').length;
+        plugin.applyReadingViewHighlightsToSection(root,{...section,lineStart:1,lineEnd:1});
+        return [wrong,root.querySelectorAll('.sidenote-reading-highlight').length,root.lastChild.textContent];
+      });
+      assert.deepEqual(hits,[0,1,'重复']);await reset();
+    });
     await check('failed orphan repair restores anchors and reports no false success',async()=>{
       const result=await page.evaluate(async()=>{
         const target=window.plugin.comments[2];target.selectedText='新选原文';target.absoluteFrom=0;target.absoluteTo=0;

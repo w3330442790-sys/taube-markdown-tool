@@ -9,19 +9,26 @@ export function sourceFingerprint(text:string):string {
 }
 
 /** Map only an intact quote from the actual transaction's old document. */
-export function mapCommentChange(comment:Comment,before:string,after:string,changes:ChangeDesc):boolean {
+export function mapCommentChange(comment:Comment,before:string,after:string,changes:ChangeDesc, oldVersion=sourceFingerprint(before), newVersion=sourceFingerprint(after), doc?: { lineAt(pos:number): {number:number; from:number} }):boolean {
     const from=comment.absoluteFrom,to=comment.absoluteTo;
-    if(comment.anchorSourceFingerprint&&comment.anchorSourceFingerprint!==sourceFingerprint(before))return false;
+    if(comment.anchorSourceFingerprint&&comment.anchorSourceFingerprint!==oldVersion)return false;
     if(comment.isOrphaned||typeof from!=='number'||typeof to!=='number'||from<0||to>before.length||from>=to||before.slice(from,to)!==comment.selectedText)return false;
     let touched=false;
     changes.iterChangedRanges((a,b)=>{if(a<b&&a<to&&b>from||a===b&&a>from&&a<to)touched=true;});
     if(touched)return false;
     const start=changes.mapPos(from,1),end=changes.mapPos(to,-1);
     if(start>=end||after.slice(start,end)!==comment.selectedText)return false;
-    const position=(offset:number)=>{const lines=after.slice(0,offset).split('\n');return {line:lines.length-1,ch:lines[lines.length-1].length};};
+    const position=(offset:number)=>{
+        if (doc) {
+            const row = doc.lineAt(offset);
+            return {line:row.number-1, ch:offset-row.from};
+        }
+        const lines=after.slice(0,offset).split('\n');
+        return {line:lines.length-1,ch:lines[lines.length-1].length};
+    };
     const a=position(start),b=position(end);
     Object.assign(comment,{absoluteFrom:start,absoluteTo:end,startLine:a.line,startChar:a.ch,endLine:b.line,endChar:b.ch,
-        contextBefore:after.slice(Math.max(0,start-50),start),contextAfter:after.slice(end,end+50),anchorSourceFingerprint:sourceFingerprint(after),isOrphaned:false});
+        contextBefore:after.slice(Math.max(0,start-50),start),contextAfter:after.slice(end,end+50),anchorSourceFingerprint:newVersion,isOrphaned:false});
     return true;
 }
 
@@ -48,6 +55,7 @@ export interface Comment {
     // occurrenceIndex 用于记录同一 selectedText 在原文中第几次出现
     // headingPath 用于优先在相同标题层级内恢复批注
     occurrenceIndex?: number;
+    occurrenceCount?: number;
     headingPath?: string[];
     blockHash?: string;
 
@@ -69,6 +77,7 @@ export interface OrphanRepairResult {
     byOffset: number;
     byUnique: number;
     byScope: number;
+    byContext: number;
 }
 
 export class CommentManager {
@@ -174,63 +183,35 @@ export class CommentManager {
         return index + char;
     }
 
-    /**
-     * 更新评论坐标的核心方法
-     * 新策略：
-     * 1. 重复文字必须有唯一的上下文匹配，不能仅信任旧偏移、行号或重复序号。
-     * 2. 唯一文字校验 absoluteFrom/absoluteTo 后可以继续使用。
-     * 3. 在相同标题块内找候选，降低文本变化后跨章节误匹配。
-     * 4. 对恢复候选做综合评分：文本、上下文、标题路径、旧位置、重复序号。
-     * 5. 分数不足或第一、第二候选差距过小时，标记为孤儿，避免错误高亮。
-     */
-    async updateCommentCoordinatesForFile(fileContent: string, filePath: string): Promise<void> {
-        const fileComments = this.comments.filter(comment => comment.filePath === filePath);
-        const fingerprint=sourceFingerprint(fileContent);
-
+    /** Resolve before committing, so two old occurrences can never silently merge. */
+    async updateCommentCoordinatesForFile(fileContent: string, filePath: string, onlyOrphans = false): Promise<void> {
+        const fileComments = this.getCommentsForFile(filePath);
+        const fingerprint = sourceFingerprint(fileContent);
+        const snapshots = fileComments.map(c => ({ ...c }));
+        const verified = new Set<Comment>();
+        const groups = new Map<string, number>();
+        for (const c of fileComments) groups.set(c.selectedText, (groups.get(c.selectedText) ?? 0) + 1);
         for (const comment of fileComments) {
-            const selectedText = comment.selectedText || "";
-            if (!selectedText) {
+            if (onlyOrphans && !comment.isOrphaned) { verified.add(comment); continue; }
+            const selectedText = comment.selectedText || '';
+            if (!selectedText) { comment.isOrphaned = true; continue; }
+            if (comment.anchorSourceFingerprint === fingerprint && this.isOffsetMatch(fileContent, comment)) {
+                verified.add(comment);
+                this.applyMatch(comment, fileContent, comment.absoluteFrom!, selectedText, fingerprint);
+                continue;
+            }
+            const exactMatches = this.occurrenceIndexes(fileContent, selectedText);
+            const repeated = (comment.occurrenceCount ?? 0) > 1 || (comment.occurrenceIndex ?? 0) > 0 ||
+                (groups.get(selectedText) ?? 0) > 1;
+            const formattingMatches = exactMatches.length > 1 ? [] : this.findWhitespaceMatches(fileContent, selectedText);
+            if (formattingMatches.length > 1 || (repeated && formattingMatches.length && !exactMatches.length)) {
                 comment.isOrphaned = true;
                 continue;
             }
-            if(!comment.isOrphaned&&comment.anchorSourceFingerprint===fingerprint&&this.isOffsetMatch(fileContent,comment)){
-                this.applyMatch(comment,fileContent,comment.absoluteFrom!,selectedText);continue;
-            }
-
-            // Moving same-labelled branches can leave the old offset pointing to a
-            // different node with exactly the same text. Resolve duplicates by
-            // local textual evidence before any positional or heading heuristic.
-            const exactMatches: number[] = [];
-            let cursor = 0;
-            while (cursor <= fileContent.length - selectedText.length) {
-                const index = fileContent.indexOf(selectedText, cursor);
-                if (index < 0) break;
-                exactMatches.push(index);
-                cursor = index + 1;
-            }
-            if (exactMatches.length > 1) {
-                // A heading section that now contains exactly one occurrence is
-                // stronger than stale context; otherwise only unique context may
-                // decide. Scoring guesses are reserved for the explicit batch
-                // repair command, never for silent re-anchoring.
-                const scope = this.getSearchScope(fileContent, comment);
-                const scoped = exactMatches.filter(index => index >= scope.start && index < scope.end);
-                if (scoped.length === 1) {
-                    this.applyMatch(comment, fileContent, scoped[0], selectedText);
-                    continue;
-                }
-                const contextual = exactMatches.filter(index => this.matchesLocalContext(fileContent, index, comment));
-                if (contextual.length === 1) {
-                    this.applyMatch(comment, fileContent, contextual[0], selectedText);
-                    continue;
-                }
-                comment.isOrphaned = true;
-                continue;
-            }
-
-            const formattingMatches = this.findWhitespaceMatches(fileContent, selectedText);
-            if (formattingMatches.length > 1) {
-                comment.isOrphaned = true;
+            if (exactMatches.length > 1 || (repeated && exactMatches.length === 1)) {
+                const index = this.resolveRepeated(fileContent, comment, exactMatches);
+                if (index === undefined) comment.isOrphaned = true;
+                else this.applyMatch(comment, fileContent, index, selectedText, fingerprint);
                 continue;
             }
 
@@ -251,12 +232,8 @@ export class CommentManager {
                 continue;
             }
 
-            // 策略 1：绝对 offset 仍有效时，直接使用。
-            if (this.isOffsetMatch(fileContent, comment)) {
-                this.applyMatch(comment, fileContent, comment.absoluteFrom!, selectedText);
-                continue;
-            }
-
+            // Short or repeated quotes must not silently turn into a different word.
+            if (repeated || selectedText.trim().length < 5 || onlyOrphans) { comment.isOrphaned = true; continue; }
             const estimatedOldIndex = typeof comment.absoluteFrom === "number"
                 ? comment.absoluteFrom
                 : this.getApproximateIndex(fileContent, comment.startLine, comment.startChar);
@@ -284,10 +261,111 @@ export class CommentManager {
 
             if (scoreEnough && clearWinner) {
                 this.applyMatch(comment, fileContent, best.index, best.text);
+                if (best.text !== selectedText) comment.selectedTextHash = await generateHash(best.text);
             } else {
                 comment.isOrphaned = true;
             }
         }
+
+        const claims = new Map<string, number[]>();
+        fileComments.forEach((c, i) => {
+            if (c.isOrphaned) return;
+            const key = String(c.absoluteFrom) + '/' + String(c.absoluteTo);
+            const group = claims.get(key) ?? [];
+            group.push(i);
+            claims.set(key, group);
+        });
+        for (const group of claims.values()) {
+            if (group.length < 2) continue;
+            for (const i of group) {
+                const target = fileComments[i];
+                if (verified.has(target) && !snapshots[i].isOrphaned) continue;
+                const original = snapshots[i];
+                for (const key of Object.keys(target) as (keyof Comment)[]) if (!(key in original)) delete target[key];
+                Object.assign(target, original, { isOrphaned: true });
+            }
+        }
+    }
+
+    /** Only visible wording contributes. Ordinal and old distance never break a tie. */
+    private evidence(content: string, comment: Comment, index: number) {
+        const normalize = (s: string) => s.normalize('NFKC').replace(/[^\p{L}\p{N}\u2e80-\u2eff]/gu, '');
+        const left = (s: string) => normalize(s.split('\n').pop()!).split('').reverse().join('');
+        const right = (s: string) => {
+            const lines = s.split('\n');
+            const first = normalize(lines[0]);
+            if (first) return first;
+            const next = lines.slice(1).find(line => line.trim()) ?? '';
+            return /^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s)/.test(next) ? '' : normalize(next);
+        };
+        const compare = (a: string, b: string) => {
+            let adjacent = 0;
+            while (adjacent < a.length && a[adjacent] === b[adjacent]) adjacent++;
+            // A distinctive run can survive edits to the immediate neighbour.
+            let run = 0;
+            for (let i = 0; i < Math.min(14, a.length); i++) {
+                for (let j = 0; j < Math.min(14, b.length); j++) {
+                    let length = 0;
+                    while (i+length < a.length && a[i+length] === b[j+length]) length++;
+                    run = Math.max(run, length);
+                }
+            }
+            return Math.max(adjacent, run >= 8 ? run - 2 : 0);
+        };
+        const end = index + comment.selectedText.length;
+        const before = compare(left(comment.contextBefore || ''), left(content.slice(Math.max(0,index-90), index)));
+        const after = compare(right(comment.contextAfter || ''), right(content.slice(end,end+90)));
+        // When the entire sentence repeats, require evidence on BOTH sides
+        // outside that sentence. Never identify an item by a sibling alone.
+        const flank = (saved: string, current: string, preceding: boolean) => {
+            const outside = (s: string) => {
+                const lines = s.split('\n');
+                if (preceding) lines.pop(); else lines.shift();
+                if (preceding) lines.reverse();
+                const boundary = lines.findIndex(line => /^#{1,6}\s/.test(line));
+                return normalize((boundary < 0 ? lines : lines.slice(0,boundary)).join(''));
+            };
+            const a = outside(saved), b = outside(current);
+            for (let i = 0; i + 8 <= a.length; i++) if (b.includes(a.slice(i,i+8))) return true;
+            return false;
+        };
+        const flanked = before + after >= 7 &&
+            flank(comment.contextBefore || '', content.slice(Math.max(0,index-120),index), true) &&
+            flank(comment.contextAfter || '', content.slice(end,end+120), false);
+        return { index, before, after, flanked, strength: before + after };
+    }
+
+    private resolveRepeated(content: string, comment: Comment, matches: number[]): number | undefined {
+        const range = comment.headingPath?.length ? this.findHeadingRange(content, comment.headingPath) : null;
+        const scoped = range ? matches.filter(i => i >= range.start && i < range.end) : [];
+        const local = matches.filter(i => this.matchesLocalContext(content, i, comment));
+        const ranked = matches.map(i => this.evidence(content, comment, i)).sort((a,b) => b.strength-a.strength);
+        const best = ranked[0], second = ranked[1];
+        const distinct = best.strength >= 7 && best.strength - (second?.strength ?? 0) >= 4;
+        if (local.length === 1) {
+            if (distinct && best.index !== local[0]) return undefined;
+            return local[0];
+        }
+        if (distinct && local.length === 0) return best.index;
+        const supported = ranked.filter(item => item.flanked && item.strength === best.strength);
+        if (supported.length === 1 && (!local.length || local.includes(supported[0].index))) return supported[0].index;
+        if (scoped.length === 1 && matches.length > 1 && (!local.length || local.includes(scoped[0]))) {
+            if (best.strength >= 4 && !ranked.some(r => r.index === scoped[0] && r.strength === best.strength)) return undefined;
+            return scoped[0];
+        }
+        return undefined;
+    }
+
+    repairCandidates(content: string, comment: Comment) {
+        const occupied = new Set(this.getCommentsForFile(comment.filePath)
+            .filter(c => c !== comment && !c.isOrphaned && c.selectedText === comment.selectedText)
+            .map(c => c.absoluteFrom));
+        const scope = this.getSearchScope(content, comment);
+        return this.occurrenceIndexes(content, comment.selectedText).map((index, ordinal) => {
+            const item = this.evidence(content, comment, index);
+            const section = index >= scope.start && index < scope.end && (scope.start > 0 || scope.end < content.length);
+            return { ...item, ordinal, section, occupied: occupied.has(index) };
+        }).sort((a,b) => b.strength-a.strength || Number(b.flanked)-Number(a.flanked) || Number(b.section)-Number(a.section) || a.index-b.index);
     }
 
     private findWhitespaceMatches(content: string, text: string): Array<{ index: number; text: string }> {
@@ -327,7 +405,7 @@ export class CommentManager {
         const beforeNow = content.slice(content.lastIndexOf('\n', index - 1) + 1, index).trim();
         if (hasBefore && !beforeNow.endsWith(before)) return false;
         if (hasAfter) {
-            const afterNow = content.slice(index + comment.selectedText.length).split('\n').find(line => line.trim())?.trim() || '';
+            const afterNow = content.slice(index + comment.selectedText.length, index + comment.selectedText.length + 160).split('\n').find(line => line.trim())?.trim() || '';
             // The saved 50-character window may end partway through a long line.
             const clipped = (comment.contextAfter?.length || 0) >= 50 && afterIndex === afterLines.length - 1;
             if (clipped ? !afterNow.startsWith(after) : afterNow !== after) return false;
@@ -341,7 +419,7 @@ export class CommentManager {
         return content.slice(comment.absoluteFrom, comment.absoluteTo) === comment.selectedText;
     }
 
-    private applyMatch(comment: Comment, content: string, index: number, text: string): void {
+    private applyMatch(comment: Comment, content: string, index: number, text: string, fingerprint = sourceFingerprint(content)): void {
         const newStart = this.getPositionFromIndex(content, index);
         const newEnd = this.getPositionFromIndex(content, index + text.length);
         comment.startLine = newStart.line;
@@ -352,14 +430,15 @@ export class CommentManager {
         comment.absoluteTo = index + text.length;
         comment.selectedText = text;
         comment.isOrphaned = false;
-        comment.anchorSourceFingerprint=sourceFingerprint(content);
+        comment.anchorSourceFingerprint=fingerprint;
         // Refresh every anchor after a successful match so future edits do not
         // compare against stale context and orphan the comment again.
         comment.contextBefore = content.slice(Math.max(0, index - 50), index);
         comment.contextAfter = content.slice(index + text.length, Math.min(content.length, index + text.length + 50));
         comment.occurrenceIndex = this.getOccurrenceIndex(content, text, index);
+        comment.occurrenceCount = this.countOccurrences(content, text);
         comment.headingPath = this.getHeadingPath(content, newStart.line);
-        // Hash 在模糊上下文恢复后异步更新不方便，这里保留旧 hash；下一次 add/migrate 会补齐。
+
     }
 
     private occurrenceIndexes(content: string, text: string): number[] {
@@ -375,34 +454,20 @@ export class CommentManager {
         return indexes;
     }
 
-    /**
-     * Batch recovery for orphaned annotations, ordered from safest evidence to
-     * weakest: the recorded offsets still matching, a globally unique text, and a
-     * unique text inside the stored heading section. Anything else stays orphaned
-     * for manual review; this never guesses by score.
-     */
-    async repairOrphanedComments(fileContent: string, filePath: string): Promise<OrphanRepairResult> {
-        const result: OrphanRepairResult = { repaired: 0, remaining: 0, byOffset: 0, byUnique: 0, byScope: 0 };
-        const fileComments = this.comments.filter(comment => comment.filePath === filePath && comment.isOrphaned);
-        for (const comment of fileComments) {
-            const selectedText = comment.selectedText || '';
-            if (!selectedText) { result.remaining++; continue; }
-            if (this.isOffsetMatch(fileContent, comment)) {
-                this.applyMatch(comment, fileContent, comment.absoluteFrom!, selectedText);
-                result.repaired++; result.byOffset++; continue;
-            }
-            const occurrences = this.occurrenceIndexes(fileContent, selectedText);
-            if (occurrences.length === 1) {
-                this.applyMatch(comment, fileContent, occurrences[0], selectedText);
-                result.repaired++; result.byUnique++; continue;
-            }
-            const scope = this.getSearchScope(fileContent, comment);
-            const scoped = occurrences.filter(index => index >= scope.start && index < scope.end);
-            if (scoped.length === 1) {
-                this.applyMatch(comment, fileContent, scoped[0], selectedText);
-                result.repaired++; result.byScope++; continue;
-            }
-            result.remaining++;
+    async repairOrphanedComments(content: string, filePath: string): Promise<OrphanRepairResult> {
+        const result = { repaired: 0, remaining: 0, byOffset: 0, byUnique: 0, byScope: 0, byContext: 0 };
+        const version = sourceFingerprint(content);
+        const pending = this.getCommentsForFile(filePath).filter(c => c.isOrphaned).map(c => ({
+            target: c, original: { ...c }
+        }));
+        await this.updateCommentCoordinatesForFile(content, filePath, true);
+        for (const {target, original} of pending) {
+            if (target.isOrphaned) { result.remaining++; continue; }
+            result.repaired++;
+            if (original.anchorSourceFingerprint === version && this.isOffsetMatch(content, original)) result.byOffset++;
+            else if (target.occurrenceCount === 1) result.byUnique++;
+            else if (this.evidence(content, original, target.absoluteFrom!).strength) result.byContext++;
+            else result.byScope++;
         }
         return result;
     }
@@ -492,42 +557,25 @@ export class CommentManager {
     private findHeadingRange(content: string, headingPath: string[]): { start: number; end: number } | null {
         const lines = content.split("\n");
         let offset = 0;
-        let startLine = -1;
-        let startOffset = -1;
-        let level = -1;
-
-        for (let i = 0; i < lines.length; i++) {
-            const match = lines[i].match(/^(#{1,6})\s+(.*)$/);
+        const stack: {level: number; title: string}[] = [];
+        let found: {start: number; end: number} | null = null;
+        let level = 0;
+        for (const line of lines) {
+            const match = line.match(/^(#{1,6})\s+(.*)$/);
             if (match) {
-                const path = this.getHeadingPath(content, i);
-                if (this.sameStringArray(path, headingPath)) {
-                    startLine = i;
-                    startOffset = offset;
-                    level = match[1].length;
-                    break;
+                const depth = match[1].length;
+                if (found && depth <= level && found.end === content.length) found.end = offset;
+                while (stack.length && stack[stack.length-1].level >= depth) stack.pop();
+                stack.push({level: depth, title: match[2].trim()});
+                if (this.sameStringArray(stack.map(h => h.title), headingPath)) {
+                    if (found) return null;
+                    found = {start: offset, end: content.length};
+                    level = depth;
                 }
             }
-            offset += lines[i].length + 1;
+            offset += line.length + 1;
         }
-
-        if (startLine < 0) return null;
-
-        let endOffset = content.length;
-        offset = 0;
-        for (let i = 0; i < lines.length; i++) {
-            if (i <= startLine) {
-                offset += lines[i].length + 1;
-                continue;
-            }
-            const match = lines[i].match(/^(#{1,6})\s+(.*)$/);
-            if (match && match[1].length <= level) {
-                endOffset = offset;
-                break;
-            }
-            offset += lines[i].length + 1;
-        }
-
-        return { start: startOffset, end: endOffset };
+        return found;
     }
 
     private getHeadingPath(content: string, line: number): string[] {
@@ -557,7 +605,7 @@ export class CommentManager {
         }
     }
 
-    private countOccurrences(content: string, selectedText: string): number {
+    countOccurrences(content: string, selectedText: string): number {
         if (!selectedText) return 0;
         let count = 0;
         let searchPos = 0;

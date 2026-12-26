@@ -49,7 +49,13 @@ export function rebindComment(comment: Comment, text: string, from: number, to: 
         if (found < 0 || found >= from) break;
         occurrenceIndex++; cursor = found + 1;
     }
-    return { ...comment, selectedText, selectedTextHash: hash, startLine: start.line, startChar: start.ch,
+    let occurrenceCount = occurrenceIndex;
+    for (let offset = from; selectedText && offset < text.length;) {
+        const hit = text.indexOf(selectedText,offset);
+        if (hit < 0) break;
+        occurrenceCount++; offset = hit + 1;
+    }
+    return { ...comment, occurrenceCount, selectedText, selectedTextHash: hash, startLine: start.line, startChar: start.ch,
         endLine: end.line, endChar: end.ch, absoluteFrom: from, absoluteTo: to, occurrenceIndex,
         headingPath: stack.map(x => x.title), blockHash: undefined, anchorSourceFingerprint: undefined,
         contextBefore: text.slice(Math.max(0, from - 50), from), contextAfter: text.slice(to, to + 50), isOrphaned: false };

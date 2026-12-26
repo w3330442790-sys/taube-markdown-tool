@@ -454,15 +454,15 @@ class SideNoteView extends ItemView {
         values.forEach(value => colors.createEl('option', { value, text: annotationColorLabel(value) }));
         colors.value = filter.color || '';
         colors.onchange = () => apply({ ...filter, color: colors.value });
-        const orphans = controls.createEl('button', { text: `定位异常 ${this.plugin.commentManager.getCommentsForFile(this.file?.path || '').filter(c => c.isOrphaned).length}` });
+        const orphanCount = this.plugin.commentManager.getCommentsForFile(this.file?.path || '').filter(c => c.isOrphaned).length;
+        const orphans = controls.createEl('button', { text: `定位异常 ${orphanCount}` });
         orphans.setAttribute('aria-pressed', String(!!filter.orphanOnly));
         orphans.onclick = () => apply({ ...filter, orphanOnly: !filter.orphanOnly });
-        const orphanCount = this.plugin.commentManager.getOrphanedCommentCount();
         if (orphanCount > 0) {
             const repair = controls.createEl('button', { text: '批量修复', cls: 'sidenote-repair-orphans' });
             repair.setAttribute('aria-label', `批量自动修复定位异常（当前 ${orphanCount} 条）`);
-            repair.title = '先校验原位置，再按唯一文本、标题段和上下文自动恢复；无法确定的仍保留为定位异常';
-            repair.onclick = () => { void this.plugin.repairOrphanedComments(); };
+            repair.title = '仅修复本笔记。比对前后文与标题，无法区分的请点断链图标选择位置。';
+            repair.onclick = () => { if (this.file) void this.plugin.repairOrphanedComments('current', this.file.path); };
         }
         controls.createEl('button', { text: '显示全部', attr: { title: '清除其他筛选，保留当前批注内容类型' } }).onclick = () => { this.searchQuery = ''; apply({ content: filter.content }); };
         const preset = controls.createEl('select', { attr: { 'aria-label': '常用筛选' } });
@@ -633,13 +633,21 @@ class SideNoteView extends ItemView {
                 setIcon(markBadge, markOption.icon);
                 if (comment.isOrphaned) {
                     markBadge.addClass('sidenote-orphan-indicator');
-                    const label = `定位异常，可在更多操作中重新绑定；标记样式：${markOption.label}`;
+                    const label = `查看候选位置，修复定位异常。标记样式：${markOption.label}`;
                     markBadge.title = label; markBadge.setAttribute('aria-label', label);
                     setIcon(markBadge, 'unlink');
+                    markBadge.tabIndex = 0;
+                    markBadge.setAttribute('role', 'button');
+                    markBadge.onclick = e => { e.stopPropagation(); void this.plugin.reviewPositions(comment); };
+                    markBadge.onkeydown = e => {
+                        if (e.key !== 'Enter' && e.key !== ' ') return;
+                        e.preventDefault(); e.stopPropagation(); markBadge.click();
+                    };
                 }
                 
                 const jumpToComment = async () => {
                     this.selectComment(comment.timestamp, false);
+                    if (comment.isOrphaned) { await this.plugin.reviewPositions(comment); return; }
                     await this.jumpToComment(comment); 
                 };
                 commentEl.onclick = () => void jumpToComment();
@@ -683,6 +691,8 @@ class SideNoteView extends ItemView {
                 };
 
                 const copyOption = menuContainer.createEl("button", { text: "复制回链", cls: "sidenote-menu-option" });
+                const review = menuContainer.createEl('button', { text: '查看候选位置', cls: 'sidenote-menu-option' });
+                review.onclick = e => { e.stopPropagation(); this.closeActionMenu(); void this.plugin.reviewPositions(comment); };
                 const rebind = menuContainer.createEl('button', { text: '重新绑定原文', cls: 'sidenote-menu-option' });
                 rebind.onclick = e => { e.stopPropagation(); this.closeActionMenu(); void this.plugin.beginRebind(comment); };
                 copyOption.onclick = (e) => {
@@ -785,9 +795,7 @@ class SideNoteView extends ItemView {
            }
 
             const editor = targetLeaf.view.editor;
-            const fileContent = editor.getValue();
-            await this.plugin.commentManager.updateCommentCoordinatesForFile(fileContent, comment.filePath);
-            await this.plugin.saveCommentsForSingleFile(comment.filePath);
+            await this.plugin.revalidateCommentsForFile(comment.filePath);
 
             const updatedComment = this.plugin.comments.find(c => c.timestamp === comment.timestamp);
             if (!updatedComment) {
@@ -795,7 +803,7 @@ class SideNoteView extends ItemView {
                 return;
             }
             if (updatedComment.isOrphaned) {
-                this.plugin.showOrphanNotice([updatedComment]);
+                await this.plugin.reviewPositions(updatedComment);
                 return;
             }
 
@@ -1873,6 +1881,96 @@ export default class SideNote extends MindmapPluginBase {
             } }).open();
     }
 
+    private async anchorText(file: TFile) {
+        return this.getEditorTextForFile(file.path) ?? (await this.app.vault.read(file)).replace(/\r\n/g, '\n');
+    }
+
+    async reviewPositions(target: Comment) {
+        const file = this.app.vault.getAbstractFileByPath(target.filePath);
+        if (!(file instanceof TFile)) { new Notice('找不到原笔记，请先恢复文件'); return; }
+        const version = JSON.stringify(target);
+        let text: string;
+        try { text = await this.anchorText(file); }
+        catch { new Notice('无法读取原笔记，请重试'); return; }
+        const choices = this.commentManager.repairCandidates(text, target);
+        const modal = new Modal(this.app);
+        modal.titleEl.setText('选择批注位置');
+        const body = modal.contentEl.createDiv('sidenote-repair');
+        body.createEl('strong', { text: target.selectedText });
+        if (target.comment) body.createDiv({cls: 'sidenote-repair-body', text: target.comment});
+        const hint = body.createDiv('sidenote-repair-hint');
+        hint.setText(choices.length ? `共 ${choices.length} 处，按上下文匹配程度排列。选中后确认绑定。` : '没有找到完全相同的原文，可手动框选新引用。');
+        if (target.contextBefore || target.contextAfter) {
+            const original = body.createDiv('sidenote-repair-original');
+            original.createSpan({text: '原位置附近  ' + (target.contextBefore ?? '').slice(-32)});
+            original.createEl('mark', {text: target.selectedText});
+            original.createSpan({text: (target.contextAfter ?? '').slice(0,32)});
+        }
+        const list = body.createDiv('sidenote-repair-list');
+        const footer = body.createDiv('sidenote-repair-footer');
+        const manual = footer.createEl('button', {text:'手动框选'});
+        manual.onclick = () => { modal.close(); void this.beginRebind(target); };
+        const save = footer.createEl('button', {text:'确认绑定', cls:'mod-cta'});
+        save.disabled = true;
+        let selected: number | null = null;
+        let shown = 0;
+        const more = list.createEl('button', {text:'显示更多位置'});
+        const append = () => {
+            for (const item of choices.slice(shown, shown + 30)) {
+                const from = item.index, to = from + target.selectedText.length;
+                const prefix = text.slice(0,from);
+                const line = prefix.split('\n').length;
+                const title = this.getHeadingPath(text,line-1).slice(-2).join(' › ');
+                const row = list.createEl('button',{cls:'sidenote-repair-row'});
+                row.setAttribute('aria-pressed','false');
+                const status = item.occupied ? '已有其他批注' : item.flanked ? '前后段落吻合' : item.strength ? '上下文相似' : '';
+                row.createEl('small',{text:[`第 ${item.ordinal+1} 处 · 第 ${line} 行`, title, status].filter(Boolean).join('  ·  ')});
+                const sample = row.createSpan();
+                sample.createSpan({text: prefix.slice(-50)});
+                sample.createEl('mark',{text:target.selectedText});
+                sample.createSpan({text:text.slice(to,to+55)});
+                row.disabled = item.occupied;
+                row.onclick = () => {
+                    list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed','false');
+                    row.setAttribute('aria-pressed','true');
+                    selected = from; save.disabled = false;
+                };
+            }
+            shown += 30;
+            more.hidden = shown >= choices.length;
+            list.appendChild(more);
+        };
+        more.onclick = append;
+        append();
+        save.onclick = async () => {
+            if (selected === null) return;
+            const from = selected, to = from + target.selectedText.length;
+            save.disabled = true; manual.disabled = true;
+            try {
+                await this.enqueueMutation(async () => {
+                    const hash = await generateHash(target.selectedText);
+                    if (await this.anchorText(file) !== text || file.path !== target.filePath ||
+                        !this.comments.includes(target) || JSON.stringify(target) !== version) throw Error('原文或批注已变化，请重新打开候选列表');
+                    const replacement = rebindComment(target,text,from,to,hash);
+                    const other = this.findCommentForRange(file.path,target.selectedText,from,to,
+                        replacement.startLine,replacement.startChar,replacement.endLine,replacement.endChar);
+                    if (other && other !== target) throw Error('该位置已有批注，请选择另一处');
+                    const before = {...target};
+                    Object.assign(target, replacement, {anchorSourceFingerprint: sourceFingerprint(text)});
+                    try { await this.saveCommentsForSingleFile(file.path); }
+                    catch { restoreComment(target,before); throw Error('保存失败，原批注已保留'); }
+                    if (this.pendingRebind === target) this.pendingRebind = null;
+                });
+                modal.close(); this.refreshViews(); this.refreshEditorDecorations();
+                new Notice(`已绑定至第 ${target.startLine + 1} 行`);
+            } catch (error) {
+                save.disabled = false; manual.disabled = false;
+                new Notice(error instanceof Error ? error.message : '未保存，请重试');
+            }
+        };
+        modal.open();
+    }
+
     async beginRebind(comment: Comment) {
         this.pendingRebind = comment;
         const file = this.app.vault.getAbstractFileByPath(comment.filePath);
@@ -1902,6 +2000,8 @@ export default class SideNote extends MindmapPluginBase {
                 if (this.pendingRebind !== target || !this.comments.includes(target) || editor.getValue() !== text) throw Error('原文或批注已变化，请重新选择');
                 const replacement = rebindComment(target, text, from, to, await generateHash(text.slice(from, to)));
                 replacement.anchorSourceFingerprint=sourceFingerprint(text);
+                const occupied = this.findCommentForRange(filePath, replacement.selectedText, from, to, replacement.startLine, replacement.startChar, replacement.endLine, replacement.endChar);
+                if (occupied && occupied !== target) throw Error('该位置已有批注，请选择另一处');
                 if (editor.getValue() !== text) throw Error('原文已变化，请重新选择');
                 const before = { ...target }; Object.assign(target, replacement);
                 try { await this.saveCommentsForSingleFile(filePath); }
@@ -2317,12 +2417,11 @@ export default class SideNote extends MindmapPluginBase {
         this.unwrapReadingViewHighlights(root);
         if (!this.commentManager) return;
 
-        const lineDriftTolerance = 3;
         const comments = this.visibleMarks(state.sourcePath)
             .filter(comment =>
                 !comment.isOrphaned &&
-                comment.startLine <= state.lineEnd + lineDriftTolerance &&
-                comment.endLine >= state.lineStart - lineDriftTolerance
+                comment.startLine <= state.lineEnd &&
+                comment.endLine >= state.lineStart
             )
             .sort((a, b) => a.startLine - b.startLine || a.startChar - b.startChar);
         if (!comments.length) return;
@@ -2347,7 +2446,12 @@ export default class SideNote extends MindmapPluginBase {
             const expectedStart = sectionText.length > 0
                 ? Math.round((localFrom / sectionText.length) * model.text.length)
                 : 0;
-            const match = this.findReadingTextMatch(model.text, candidates, expectedStart);
+            const sourceHits = this.findAllTextMatches(sectionText, comment.selectedText);
+            const renderedHits = this.findAllTextMatches(model.text, comment.selectedText);
+            const order = sourceHits.indexOf(localFrom);
+            const match = order >= 0 && sourceHits.length === renderedHits.length
+                ? { start: renderedHits[order], end: renderedHits[order] + comment.selectedText.length }
+                : this.findReadingTextMatch(model.text, candidates, expectedStart);
             if (match) this.wrapReadingTextRange(root, match.start, match.end, comment);
         });
     }
@@ -2841,7 +2945,7 @@ export default class SideNote extends MindmapPluginBase {
                 comment.startChar === startChar &&
                 comment.endLine === endLine &&
                 comment.endChar === endChar;
-            return sameAbsoluteRange || sameLineRange;
+            return comment.absoluteFrom !== undefined && comment.absoluteTo !== undefined ? sameAbsoluteRange : sameLineRange;
         });
     }
 
@@ -2868,7 +2972,7 @@ export default class SideNote extends MindmapPluginBase {
         const text = doc.toString();
         let changed = false;
         for (const comment of comments) {
-            if (typeof comment.absoluteFrom !== 'number' || typeof comment.absoluteTo !== 'number') continue;
+            if (comment.isOrphaned || typeof comment.absoluteFrom !== 'number' || typeof comment.absoluteTo !== 'number') continue;
             const mapped = mapPlanRange(plan, comment.absoluteFrom, comment.absoluteTo);
             if (!mapped) continue;
             if (text.slice(mapped.from, mapped.to) !== comment.selectedText) continue;
@@ -2952,8 +3056,15 @@ export default class SideNote extends MindmapPluginBase {
         if (!filePath || !update.docChanged) return;
 
         const comments = this.commentManager.getCommentsForFile(filePath);
-        const before=update.startState.doc.toString(),after=update.state.doc.toString();
-        comments.forEach(comment=>{if(mapCommentChange(comment,before,after,update.changes))comment.headingPath=this.getHeadingPath(after,comment.startLine);});
+        if (!comments.length || update.view.dom.closest('.cm-table-widget')) return;
+        const before = update.startState.doc.toString(), after = update.state.doc.toString();
+        const oldVersion = sourceFingerprint(before), newVersion = sourceFingerprint(after);
+        let moved = false;
+        for (const comment of comments) {
+            if (mapCommentChange(comment,before,after,update.changes,oldVersion,newVersion,update.state.doc)) moved = true;
+        }
+        if (moved) this.pendingAnchorSaves.add(filePath);
+        this.scheduleAnchorCheck(filePath);
     }
 
     public async handleAddCommentFromEditorView(editorView: EditorView, markType: CommentMarkType, initialColor?: string, skipModal: boolean = false) {
@@ -3090,10 +3201,14 @@ export default class SideNote extends MindmapPluginBase {
 
     private getEditorTextForFile(filePath: string): string | null {
         let text: string | null = null;
+        let priority = -1;
         this.app.workspace.iterateAllLeaves((leaf) => {
-            if (leaf.view instanceof MarkdownView && leaf.view.file?.path === filePath) {
+            if (!(leaf.view instanceof MarkdownView) || leaf.view.file?.path !== filePath || !leaf.view.editor) return;
+            const container = leaf.view.containerEl;
+            const rank = container.contains(document.activeElement) ? 2 : container.clientWidth > 0 ? 1 : 0;
+            if (rank > priority) {
                 text = leaf.view.editor.getValue();
-                return false;
+                priority = rank;
             }
         });
         return text;
@@ -3324,19 +3439,13 @@ export default class SideNote extends MindmapPluginBase {
             if (!target) return;
 
             const expectedStart = Math.max(0, comment.startChar - cell.contentStart);
-            let start = target.textContent?.indexOf(comment.selectedText) ?? -1;
-            if (start < 0) return;
-
-            const matches: number[] = [];
-            let search = 0;
-            while (true) {
-                const found = target.textContent?.indexOf(comment.selectedText, search) ?? -1;
-                if (found === -1) break;
-                matches.push(found);
-                search = found + 1;
-            }
-            if (matches.length === 0) return;
-            start = matches.sort((a, b) => Math.abs(a - expectedStart) - Math.abs(b - expectedStart))[0];
+            const matches = this.findAllTextMatches(target.textContent ?? '', comment.selectedText);
+            if (!matches.length) return;
+            const raw = lineText.slice(cell.contentStart, cell.contentEnd);
+            const occurrences = this.findAllTextMatches(raw, comment.selectedText);
+            const ordinal = occurrences.indexOf(expectedStart);
+            if (ordinal < 0 || occurrences.length !== matches.length) return;
+            const start = matches[ordinal];
 
             this.wrapTextRange(target, start, start + comment.selectedText.length, comment);
         });
@@ -3542,11 +3651,11 @@ export default class SideNote extends MindmapPluginBase {
      * heading-scoped unique text and a clear scoring winner. Unresolved comments
      * stay orphaned so nothing is bound silently to the wrong text.
      */
-    public async repairOrphanedComments(scope: 'all' | 'current' = 'all'): Promise<void> {
+    public async repairOrphanedComments(scope: 'all' | 'current' = 'all', path?: string): Promise<void> {
         return this.enqueueMutation(async () => {
             const orphaned = this.comments.filter(comment => comment.isOrphaned);
             if (!orphaned.length) { new Notice('没有定位异常需要修复。'); return; }
-            const activeFile = scope === 'current' ? this.app.workspace.getActiveFile() : null;
+            const activeFile = scope === 'current' ? (path ? { path } : this.app.workspace.getActiveFile()) : null;
             if (scope === 'current' && !activeFile) { new Notice('请先打开要修复的笔记。'); return; }
             const counts = new Map<string, number>();
             for (const comment of orphaned) {
@@ -3560,12 +3669,28 @@ export default class SideNote extends MindmapPluginBase {
                 if (!(file instanceof TFile)) { remaining += count; continue; }
                 const before = this.commentManager.getCommentsForFile(filePath).map(target => ({ target, value: { ...target } }));
                 try {
-                    const content = await this.app.vault.read(file);
-                    const result = await this.commentManager.repairOrphanedComments(content, filePath);
-                    if (result.repaired) await this.saveCommentsForSingleFile(filePath);
+                    const content = await this.anchorText(file);
+                    const candidates = before.map(({ value }) => ({ ...value }));
+                    const result = await new CommentManager(candidates).repairOrphanedComments(content, filePath);
+                    if (result.repaired) {
+                        if (await this.anchorText(file) !== content || file.path !== filePath ||
+                            before.some(({ target, value }) => JSON.stringify(target) !== JSON.stringify(value))) {
+                            remaining += count; this.scheduleAnchorCheck(filePath); continue;
+                        }
+                        const changes = before.map(({target,value},i) => ({target,value,next:candidates[i]}))
+                            .filter(({value,next}) => value.isOrphaned && !next.isOrphaned);
+                        changes.forEach(({target,next}) => Object.assign(target,next));
+                        try { await this.saveCommentsForSingleFile(filePath); }
+                        catch (error) {
+                            changes.forEach(({target,value,next}) => {
+                                if (JSON.stringify(target) === JSON.stringify(next)) restoreComment(target,value);
+                                else this.scheduleAnchorCheck(filePath,true);
+                            });
+                            throw error;
+                        }
+                    }
                     repaired += result.repaired; remaining += result.remaining;
                 } catch (error) {
-                    before.forEach(({ target, value }) => restoreComment(target, value));
                     console.error('修复定位异常失败', filePath, error);
                     remaining += count; failed += count;
                 }
@@ -3574,7 +3699,7 @@ export default class SideNote extends MindmapPluginBase {
             new Notice(failed
                 ? `已修复 ${repaired} 条，${failed} 条保存失败，已保留原状态，可重试；仍有 ${remaining} 条待处理。`
                 : repaired ? `已自动修复 ${repaired} 条定位异常，仍有 ${remaining} 条待处理。`
-                : `已检查 ${counts.size} 个笔记，仍有 ${remaining} 条需要手动定位。`);
+                : `已检查 ${counts.size} 个笔记，仍有 ${remaining} 条待确认，请点击断链图标查看候选。`);
         });
     }
 
@@ -3720,7 +3845,7 @@ export default class SideNote extends MindmapPluginBase {
             if (!(file instanceof TFile) || file.extension.toLowerCase() !== 'md') return;
             if (!this.commentManager.getCommentsForFile(filePath).length) return;
             const diskContent = await this.app.vault.read(file);
-            const content = this.getEditorTextForFile(filePath) ?? diskContent;
+            const content = this.getEditorTextForFile(filePath) ?? diskContent.replace(/\r\n/g, '\n');
             if (this.unloading || file.path !== filePath) return;
             const before = this.commentManager.getCommentsForFile(filePath).map(target => ({ target, value: { ...target } }));
             let applied:Comment[]|null=null;
@@ -4204,6 +4329,7 @@ export default class SideNote extends MindmapPluginBase {
     async addComment(newComment: Comment) {
         await this.enqueueMutation(async () => {
             const source=this.getEditorTextForFile(newComment.filePath);
+            if (source !== null) newComment.occurrenceCount = this.commentManager.countOccurrences(source, newComment.selectedText);
             if(source!==null&&typeof newComment.absoluteFrom==='number'&&typeof newComment.absoluteTo==='number'&&source.slice(newComment.absoluteFrom,newComment.absoluteTo)===newComment.selectedText)newComment.anchorSourceFingerprint=sourceFingerprint(source);
             while (this.comments.some(c => c.timestamp === newComment.timestamp)) newComment.timestamp++;
             await this.commentManager.addComment(newComment);
@@ -5080,21 +5206,12 @@ export default class SideNote extends MindmapPluginBase {
 
                 comments.forEach(comment => {
                     try {
+                        if (comment.isOrphaned) return;
                         const startLineObj = doc.line(comment.startLine + 1);
                         const from = startLineObj.from + comment.startChar;
-                        let to = from;
-                        if (comment.isOrphaned) {
-                            to = Math.min(from + 1, startLineObj.to);
-                        } else {
-                            try {
-                                const endLineObj = doc.line(comment.endLine + 1);
-                                to = endLineObj.from + comment.endChar;
-                            } catch {
-                                to = doc.length;
-                            }
-                        }
-                        
-                        if (!comment.isOrphaned && doc.sliceString(from, to) !== comment.selectedText) return;
+                        const endLineObj = doc.line(comment.endLine + 1);
+                        const to = endLineObj.from + comment.endChar;
+                        if (from > startLineObj.to || to > endLineObj.to || doc.sliceString(from, to) !== comment.selectedText) return;
                         if (from >= 0 && to <= doc.length && from < to) {
                             const attributes = plugin.markAttributes(comment);
                             const presentation = markPresentation(comment, plugin.toolSettings.highlightOpacity);

@@ -2167,3 +2167,22 @@ body.mt-drag-cursor * { cursor: grabbing !important; }
     color: var(--interactive-accent);
     background: var(--background-modifier-hover);
 }
+.sidenote-mark-badge.sidenote-orphan-indicator { cursor: pointer; }
+.sidenote-mark-badge.sidenote-orphan-indicator:is(:focus-visible,:hover) {
+    color: var(--interactive-accent); outline: 1px solid currentColor;
+}
+.sidenote-repair { display:flex; flex-direction:column; gap:9px; max-height:72dvh; overflow:auto; overflow-wrap:anywhere; }
+.sidenote-repair-body { max-height: 4.6em; overflow:auto; line-height:1.5; }
+.sidenote-repair-hint, .sidenote-repair-row small { font-size:var(--font-ui-small); color:var(--text-muted); }
+.sidenote-repair-original { padding:7px 10px; background:var(--background-secondary); border-radius:8px; font-size:.9em; }
+.sidenote-repair-list { display:grid; gap:6px; min-height:0; overflow:auto; padding:2px; }
+.sidenote-repair button.sidenote-repair-row {
+    display:grid; gap:4px; text-align:left; height:auto; white-space:normal; padding:8px 10px;
+    background:var(--background-primary); color:var(--text-normal); line-height:1.55; font-weight:400;
+    box-shadow:none; border:1px solid var(--background-modifier-border); border-radius:8px; cursor:pointer;
+}
+.sidenote-repair .sidenote-repair-row:not(:disabled):hover { background:var(--background-modifier-hover); }
+.sidenote-repair .sidenote-repair-row[aria-pressed=true] { border-color:var(--interactive-accent); background:var(--background-secondary); }
+.sidenote-repair .sidenote-repair-row:disabled { opacity:.6; cursor:default; }
+.sidenote-repair mark { padding:1px 3px; border-radius:3px; background:var(--text-highlight-bg); color:inherit; font-weight:600; }
+.sidenote-repair-footer { display:flex; gap:8px; justify-content:space-between; padding:4px 0; }
