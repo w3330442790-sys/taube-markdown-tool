@@ -994,6 +994,7 @@ class CommentModal {
         setIcon(closeBtn, 'x');
         closeBtn.onclick = () => this.close();
         this.statusEl = floating.createDiv({ cls: 'sidenote-save-status', text: this.mode === 'edit' ? '已保存' : '未保存', attr: { role: 'status', 'aria-live': 'polite' } });
+        topBar.insertBefore(this.statusEl, closeBtn);
         if (this.restoreCandidate && this.originalValue === this.valueSignature()) {
             const draft = this.restoreCandidate;
             const recovery = floating.createDiv('sidenote-draft-recovery');
@@ -1182,6 +1183,9 @@ class CommentModal {
             };
         }
 
+        const cancel = actionsWrapper.createEl('button', { cls: 'sidenote-cancel', text: '取消' });
+        cancel.type = 'button';
+        cancel.onclick = () => this.close();
         const submitBtn = actionsWrapper.createEl('button', {
             text: '保存',
             cls: 'sidenote-update-btn'
@@ -1949,6 +1953,7 @@ export default class SideNote extends MindmapPluginBase {
     private registerSelectionToolbarDismissal() {
         this.registerDomEvent(document, 'pointerdown', (event) => {
             const target = event.target as HTMLElement | null;
+            this.quickToolbarRequest++;
             if (!target?.closest('.sidenote-selection-toolbar')) {
                 this.hideSelectionToolbars();
             }
@@ -1962,7 +1967,7 @@ export default class SideNote extends MindmapPluginBase {
         }, { capture: true });
 
         this.registerDomEvent(document, 'keydown', (event) => {
-            if (event.key === 'Escape') this.hideSelectionToolbars();
+            if (event.key === 'Escape') { this.quickToolbarRequest++; this.hideSelectionToolbars(); }
         }, { capture: true });
 
         this.registerDomEvent(window, 'blur', () => this.hideSelectionToolbars());
@@ -2512,6 +2517,78 @@ export default class SideNote extends MindmapPluginBase {
         }
     }
 
+    private quickToolbarRequest = 0;
+
+    private async showCommentTools(event: MouseEvent, highlight: HTMLElement, comment: Comment) {
+        if (event.detail > 1 || !window.getSelection()?.isCollapsed) return;
+        this.hideReadingTooltip();
+        this.hideSelectionToolbars();
+        const request = ++this.quickToolbarRequest;
+        const rects = Array.from(highlight.getClientRects());
+        const anchor = rects.find(r => event.clientY >= r.top && event.clientY <= r.bottom) ?? highlight.getBoundingClientRect();
+        await this.activateViewAndHighlightComment(comment.timestamp);
+        if (request !== this.quickToolbarRequest || !this.toolSettings.enableSelectionToolbar ||
+            document.querySelector('.sidenote-modal-floating') || !this.comments.includes(comment)) return;
+
+        const bar = document.body.createDiv('sidenote-selection-toolbar sidenote-quick-toolbar');
+        bar.setAttribute('role', 'toolbar');
+        bar.setAttribute('aria-label', '批注工具栏');
+        bar.onmousedown = e => e.preventDefault();
+        const baseline = commentEditVersion(comment);
+        const apply = async (type: CommentMarkType, color = comment.color) => {
+            this.hideSelectionToolbars();
+            try {
+                await this.editComment(comment.timestamp, comment.comment, color, type, '批注样式已更新', baseline);
+            } catch { new Notice('样式未更新，请重新点击原文后重试'); }
+        };
+        const action = (icon: string, label: string, run: () => void) => {
+            const button = bar.createEl('button', { cls: 'sidenote-toolbar-btn' });
+            button.type = 'button';
+            button.title = label;
+            button.setAttribute('aria-label', label);
+            setIcon(button, icon);
+            button.onclick = run;
+            return button;
+        };
+        for (const { name, value } of ANNOTATION_COLOR_PRESETS) {
+            const circle = bar.createEl('button', { cls: 'sidenote-color-circle' });
+            circle.type = 'button';
+            circle.style.setProperty('--circle-color', value);
+            circle.title = name;
+            circle.setAttribute('aria-label', name);
+            const selected = comment.markType !== 'text-color' && comment.color?.toLowerCase() === value;
+            circle.classList.toggle('active', selected);
+            circle.setAttribute('aria-pressed', String(selected));
+            circle.onclick = () => void apply('highlight', value);
+        }
+        bar.createDiv('sidenote-toolbar-divider');
+        for (const type of ['highlight', 'underline', 'bold'] as const) {
+            const { icon, label } = getMarkTypeOption(type);
+            const button = action(icon, label, () => void apply(type, comment.markType === 'text-color' ? this.toolSettings.highlightColor : comment.color));
+            const selected = (comment.markType ?? 'highlight') === type;
+            button.classList.toggle('active', selected);
+            button.setAttribute('aria-pressed', String(selected));
+        }
+        bar.createDiv('sidenote-toolbar-divider');
+        action('message-square', '编辑批注', () => new CommentModal(this.app, this, { mode: 'edit', comment }).open());
+        action('copy', '复制原文', () => {
+            void navigator.clipboard.writeText(comment.selectedText).then(() => new Notice('原文已复制'), () => new Notice('复制失败'));
+        });
+        action('trash-2', '删除批注', () => {
+            this.hideSelectionToolbars();
+            void this.deleteComment(comment.timestamp, comment.filePath).catch(() => new Notice('删除失败，批注已保留'));
+        }).classList.add('sidenote-btn-danger');
+
+        const rect = highlight.isConnected
+            ? Array.from(highlight.getClientRects())[rects.indexOf(anchor)] ?? anchor : anchor;
+        const half = bar.offsetWidth / 2;
+        const x = Math.max(8 + half, Math.min(window.innerWidth - half - 8, (rect.left + rect.right) / 2));
+        const below = rect.bottom + bar.offsetHeight + 14 <= window.innerHeight;
+        bar.classList.toggle('sidenote-toolbar-bottom', below);
+        bar.style.left = x + 'px';
+        bar.style.top = (below ? rect.bottom : Math.max(rect.top, bar.offsetHeight + 14)) + 'px';
+    }
+
     private registerReadingViewInteractions() {
         this.registerDomEvent(document, "click", (event) => {
             const highlight = this.getReadingHighlight(event.target);
@@ -2521,8 +2598,7 @@ export default class SideNote extends MindmapPluginBase {
             if (!comment) return;
             event.preventDefault();
             event.stopPropagation();
-            this.hideReadingTooltip();
-            void this.activateViewAndHighlightComment(comment.timestamp);
+            void this.showCommentTools(event, highlight, comment);
         }, { capture: true });
 
         this.registerDomEvent(document, "dblclick", (event) => {
@@ -2562,10 +2638,17 @@ export default class SideNote extends MindmapPluginBase {
             this.scheduleReadingTooltipHide();
         });
 
-        this.registerDomEvent(document, "scroll", () => this.hideReadingTooltip(), { capture: true });
-        this.registerDomEvent(window, "resize", () => this.hideReadingTooltip());
+        const dismissQuickTools = (event: Event) => {
+            this.hideReadingTooltip();
+            const bar = document.querySelector('.sidenote-quick-toolbar');
+            if (bar && !(event.target instanceof Node && bar.contains(event.target)) &&
+                !(event.target instanceof Element && event.target.closest('.sidenote-view-container'))) bar.remove();
+        };
+        this.registerDomEvent(document, "scroll", dismissQuickTools, { capture: true });
+        this.registerDomEvent(window, "resize", dismissQuickTools);
         this.register(() => {
             this.hideReadingTooltip();
+            this.quickToolbarRequest++;
             this.readingViewSections.clear();
         });
     }
@@ -4471,7 +4554,7 @@ export default class SideNote extends MindmapPluginBase {
                 }
                 
                 // Avoid showing toolbar if a modal is open to prevent overlapping
-                if (document.querySelector('.sidenote-edit-modal')) {
+                if (document.querySelector('.sidenote-edit-modal, .sidenote-modal-floating, .sidenote-quick-toolbar')) {
                     this.hideToolbar();
                     return;
                 }
@@ -4871,14 +4954,10 @@ export default class SideNote extends MindmapPluginBase {
             }
             private readonly handleClick = (event: MouseEvent) => {
                 const target = event.target as HTMLElement;
-                const highlight = target.closest('.sidenote-highlight');
-                if (highlight) {
-                    const timestampStr = highlight.getAttribute('data-comment-timestamp');
-                    if (timestampStr) {
-                        const timestamp = parseInt(timestampStr, 10);
-                        void plugin.activateViewAndHighlightComment(timestamp);
-                    }
-                }
+                const highlight = plugin.getAnyCommentHighlight(target);
+                if (!highlight || !this.view.state.selection.main.empty || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                const comment = plugin.getCommentForReadingHighlight(highlight);
+                if (comment) void plugin.showCommentTools(event, highlight, comment);
             };
             update(update: ViewUpdate) {
                 const movedByDrag = update.transactions.some(transaction => transaction.effects.some(effect => effect.is(blockMoveEffect)));

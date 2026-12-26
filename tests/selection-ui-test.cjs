@@ -109,6 +109,33 @@ const server = http.createServer((req,res) => { res.setHeader('Content-Type','te
     await tablet.evaluate(() => window.openSelectionTools());
     await tabletToolbar.getByRole('button', { name:'应用上次文字颜色 #27558a', exact:true }).tap();
     await tablet.close();
+    await page.setViewportSize({ width: 1000, height: 700 });
+    page.on('pageerror', error => console.error(error.message));
+    await page.evaluate(() => window.selectionSetup(true, true));
+    page.setDefaultTimeout(3500);
+    const mark = page.locator('.cm-content .sidenote-highlight').first();
+    const quick = page.getByRole('toolbar', { name: '批注工具栏' });
+    await mark.click();
+    await quick.getByRole('button', {name:'编辑批注'}).click();
+    await page.locator('.sidenote-modal-textarea').fill('修改后的正文');
+    await page.getByRole('button', {name:'保存', exact:true}).click();
+    await page.locator('.sidenote-modal-floating').waitFor({state:'detached'});
+    await mark.click();
+    await quick.waitFor();
+    assert.equal(await page.evaluate(() => window.lastLocated), 123);
+    assert.ok((await quick.boundingBox()).height <= 40);
+    await quick.getByRole('button', {name:'加粗'}).click();
+    assert.deepEqual(await page.evaluate(() => window.selectionPlugin.comments.map(c => [c.comment,c.markType])), [['修改后的正文','bold']]);
+    await page.evaluate(() => {
+      const el = document.body.createDiv('sidenote-highlight sidenote-reading-highlight');
+      el.dataset.commentTimestamp = '123';
+      el.textContent = '重点原文';
+    });
+    await page.locator('.sidenote-reading-highlight').click();
+    await quick.waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await quick.count(), 0);
+    console.log('PASS click, edit, save, reopen, restyle, reading view and Escape');
     console.log('PASS selection toolbar, remembered font color, compact tablet palette, narrow viewport and cleanup');
   } finally { await browser.close(); server.close(); }
 })().catch(error => { console.error(error); process.exitCode=1; server.close(); });

@@ -2114,6 +2114,58 @@ body.mt-drag-cursor * { cursor: grabbing !important; }
     font-size: var(--font-ui-small, 12px);
 }
 
+/* Compact annotation controls. Keep comfortable hit targets on touch screens. */
+.sidenote-selection-toolbar {
+    box-sizing: border-box;
+    padding: 3px 7px;
+    gap: 2px;
+    margin-top: -6px;
+    border-radius: 22px;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 14%);
+}
+.sidenote-selection-toolbar.sidenote-toolbar-bottom { margin-top: 6px; }
+.sidenote-selection-toolbar button.sidenote-toolbar-btn { border-radius: 50%; }
+.sidenote-selection-toolbar .sidenote-toolbar-divider { margin: 0 3px; height: 17px; }
+.sidenote-selection-toolbar .sidenote-existing-indicator { display: none; }
+.sidenote-toolbar-existing [data-sidenote-action="comment"] { color: var(--interactive-accent); }
+.sidenote-selection-toolbar button.sidenote-btn-danger { color: var(--text-error, #e5484d); }
+.sidenote-selection-toolbar.sidenote-quick-toolbar .sidenote-color-circle {
+    display: inline-flex;
+}
+.sidenote-quick-toolbar { width: max-content; }
+.sidenote-modal-floating .sidenote-modal-mark-label,
+.sidenote-modal-floating .sidenote-modal-mark-button span { display: none; }
+.sidenote-modal-floating .sidenote-modal-mark-types { padding: 3px 8px; gap: 2px; }
+.sidenote-modal-floating .sidenote-modal-topbar { padding: 4px 8px; gap: 4px; }
+.sidenote-modal-topbar .sidenote-save-status { padding: 0 4px; max-width: 60%; font-size: 11px; }
+.sidenote-modal-floating .sidenote-modal-actions { margin-left: auto; gap: 2px; }
+.sidenote-modal-floating .sidenote-modal-colors { gap: 3px; flex-wrap: wrap; max-width: 100%; }
+.sidenote-modal-floating button.sidenote-cancel {
+    background: transparent;
+    color: var(--text-muted);
+    border: 0;
+    box-shadow: none;
+    padding: 0 6px;
+}
+.sidenote-modal-floating button.sidenote-cancel:hover { background: var(--background-modifier-hover); }
+@media (pointer: fine) {
+    .sidenote-selection-toolbar button.sidenote-toolbar-btn,
+    .sidenote-selection-toolbar .sidenote-font-picker-compact > button.sidenote-font-apply {
+        min-width: 0; min-height: 0; width: 26px; height: 26px;
+    }
+    .sidenote-font-picker-compact > .sidenote-font-picker > summary { width: 16px; height: 26px; }
+    .sidenote-selection-toolbar .sidenote-color-circle,
+    .sidenote-modal-colors .sidenote-color-circle {
+        min-width: 0; min-height: 0; width: 16px; height: 16px; margin: 0 2px;
+    }
+    .sidenote-modal-floating { width: 326px; }
+    .sidenote-modal-floating .sidenote-modal-actionbar { padding: 4px 6px; gap: 3px; }
+    .sidenote-modal-floating .sidenote-modal-hint { display: none; }
+    .sidenote-modal-floating .sidenote-modal-colors { gap: 2px; }
+    .sidenote-modal-floating .sidenote-icon-btn { width: 24px; height: 26px; }
+    .sidenote-modal-floating button.sidenote-update-btn { padding: 0 9px; }
+}
+
 
 /* ===== generated: fused table tools (vendor/excel-tool) ===== */
 /* Markdown still requires a header row in source, but its default appearance

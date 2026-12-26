@@ -1,3 +1,4 @@
+import { DraftStore } from '../src/enhancements';
 import SideNote from '../artifacts/main-selection-test';
 import { CommentManager } from '../src/commentManager';
 import { EditorView } from '@codemirror/view';
@@ -6,7 +7,7 @@ import { MarkdownView, TFile } from 'obsidian';
 
 const w = window as any;
 w.notices = [];
-w.selectionSetup = (auto = true) => {
+w.selectionSetup = (auto = true, quick = false) => {
     w.selectionCM?.destroy();
     document.body.replaceChildren();
     const note = new TFile('selection.md');
@@ -25,9 +26,20 @@ w.selectionSetup = (auto = true) => {
         plugin.commentManager.editComment(timestamp, body, color, type);
         plugin.hideSelectionToolbars();
     };
-    const cm = new EditorView({ parent: document.body, state: EditorState.create({ doc: '重点原文 后续内容', extensions: [plugin.createSelectionToolbarPlugin()] }) });
+    if (quick) {
+        markdown.editor = {} as any;
+        plugin.toolSettings.showHighlights = true;
+        plugin.drafts = new DraftStore(localStorage, 'quick-test');
+        plugin.activateViewAndHighlightComment = async (id: number) => { w.lastLocated = id; };
+        plugin.registerDomEvent = (target: EventTarget, name: string, callback: EventListener, opts: any) => target.addEventListener(name, callback, opts);
+        plugin.registerReadingViewInteractions();
+        plugin.registerSelectionToolbarDismissal();
+        plugin.applyRenderedTableHighlights = () => {};
+    }
+    const cm = new EditorView({ parent: document.body, state: EditorState.create({ doc: '重点原文 后续内容', extensions: [plugin.createSelectionToolbarPlugin(), quick ? plugin.createHighlightPlugin() : []] }) });
     markdown.containerEl.appendChild(cm.dom); document.body.appendChild(markdown.containerEl);
     markdown.editor = { cm, getValue: () => cm.state.doc.toString() } as any;
+    if (quick) plugin.refreshEditorDecorations();
     cm.focus(); cm.dispatch({ selection: { anchor: 0, head: 4 } });
     w.selectionPlugin = plugin; w.selectionCM = cm;
     w.openSelectionTools = () => plugin.openSelectionToolbar(markdown.editor);
