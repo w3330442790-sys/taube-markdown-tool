@@ -6,7 +6,7 @@ import { TFile, MarkdownView, Platform } from 'obsidian';
 import { parseMarkdownDoc, syncMarkdownDoc, writeMarkdownDoc, migrateMarkdownMetadata } from '../vendor/personal-mindmap/src/fusion/markdown';
 
 import { Decoration, EditorView, WidgetType } from '@codemirror/view';
-import { listAnnotationExtension, separateListAnnotationText } from '../src/list-annotations';
+import { listAnnotationExtension, restoreQuoteLevels, separateListAnnotationText } from '../src/list-annotations';
 
 (window as any).listAnnotationTest = (source: string, readingHtml: string) => {
     const host = document.createElement('div');
@@ -15,7 +15,11 @@ import { listAnnotationExtension, separateListAnnotationText } from '../src/list
     const reading = document.createElement('div');
     reading.innerHTML = readingHtml;
     separateListAnnotationText(reading, source, 1, source.split('\n').length - 1);
+    restoreQuoteLevels(reading, source);
+    restoreQuoteLevels(reading, source);
     const result = {
+        levels: Array.from(reading.querySelectorAll('p'), p => [p.closest('blockquote') ? 2 : 1, p.textContent?.replace(/\s/g, '')]),
+        link: reading.querySelector('a')?.getAttribute('href'),
         document: editor.state.doc.toString(),
         outside: Array.from(host.querySelectorAll('.taube-after-list-annotation'), el => el.textContent),
         annotationLevels: Array.from(host.querySelectorAll<HTMLElement>('.taube-list-annotation'), el => el.style.getPropertyValue('--taube-list-annotation-indent')),

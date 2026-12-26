@@ -26,7 +26,7 @@ import { BlockIndex, mapPlanRange, planBlockMove, type MovePlan } from './block-
 import { blockDragExtension, blockMoveEffect, dispatchBlockMove } from './drag-handles';
 import { MARKDOWN_TOOLBAR_COMMANDS, applyMarkdownCommand, mountMarkdownToolbar, refreshClozeToolbar, openMarkdownSearch, runMarkdownToolbarCommand } from './markdown-toolbar';
 import { createClozeExtension, toggleCloze } from './cloze';
-import { listAnnotationExtension, separateListAnnotationText } from './list-annotations';
+import { listAnnotationExtension, restoreQuoteLevels, separateListAnnotationText } from './list-annotations';
 import { commentStorageBasename } from './comment-storage';
 import { commitCommentFiles, recoverCommentFiles, CommentStorageCommitError } from './comment-storage-io';
 
@@ -2096,6 +2096,7 @@ export default class SideNote extends MindmapPluginBase {
         const component = new Component();
         component.load();
         await MarkdownRenderer.render(this.app, markdown, container, sourcePath, component);
+        restoreQuoteLevels(container, markdown);
         this.preserveCommentLineBreaks(container);
         container.addEventListener("click", (e) => {
             const target = e.target as HTMLElement;
@@ -2585,6 +2586,7 @@ export default class SideNote extends MindmapPluginBase {
         document.body.appendChild(tooltip);
 
         await MarkdownRenderer.render(this.app, comment.comment, content, comment.filePath, component);
+        restoreQuoteLevels(content, comment.comment);
         this.preserveCommentLineBreaks(content);
         if (this.readingTooltipEl !== tooltip || !anchor.isConnected) {
             component.unload();
@@ -4026,7 +4028,14 @@ export default class SideNote extends MindmapPluginBase {
         this.registerEditorExtension(listAnnotationExtension);
         this.registerMarkdownPostProcessor((el, ctx) => {
             const section = ctx.getSectionInfo(el);
-            if (section) separateListAnnotationText(el, section.text, section.lineStart, section.lineEnd);
+            if (!section) return;
+            separateListAnnotationText(el, section.text, section.lineStart, section.lineEnd);
+            if (el.querySelector('blockquote')) {
+                const lines = section.text.split('\n');
+                const source = lines.length > section.lineEnd - section.lineStart + 1
+                    ? lines.slice(section.lineStart, section.lineEnd + 1).join('\n') : section.text;
+                restoreQuoteLevels(el, source);
+            }
         }, 90);
         this.registerMarkdownPostProcessor((el, ctx) => this.registerReadingViewSection(el, ctx), 100);
         this.registerReadingViewInteractions();

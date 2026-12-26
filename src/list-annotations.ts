@@ -1,6 +1,6 @@
 import { Prec, RangeSetBuilder, StateField, type Text } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
-import { Decoration, EditorView, keymap, type DecorationSet } from '@codemirror/view';
+import { Decoration, EditorView, keymap, ViewPlugin, type DecorationSet } from '@codemirror/view';
 import { BlockIndex, indentWidthOf, planListIndentAfterAnnotation } from './block-drag';
 
 const outsideAnnotation = Decoration.line({ class: 'taube-after-list-annotation' });
@@ -37,8 +37,51 @@ const annotationState = StateField.define<DecorationSet>({
     provide: field => EditorView.decorations.from(field),
 });
 
+// Live Preview mounts callouts as editor widgets after the Markdown processors run.
+const liveCalloutLevels = ViewPlugin.fromClass(class {
+    private readonly observer: MutationObserver;
+    private frame = 0;
+    private readonly pending = new Set<HTMLElement>();
+    constructor(private readonly view: EditorView) {
+        this.observer = new MutationObserver(records => {
+            for (const { target, addedNodes } of records) {
+                const widget = (target as Element).closest?.('.cm-callout');
+                if (widget) this.pending.add(widget as HTMLElement);
+                for (const node of addedNodes) {
+                    if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                    const element = node as HTMLElement;
+                    if (element.matches('.cm-callout')) this.pending.add(element);
+                    for (const child of element.querySelectorAll<HTMLElement>('.cm-callout')) this.pending.add(child);
+                }
+            }
+            this.schedule();
+        });
+        this.observer.observe(view.contentDOM, { childList: true, subtree: true });
+        for (const widget of view.contentDOM.querySelectorAll<HTMLElement>('.cm-callout')) this.pending.add(widget);
+        this.schedule();
+    }
+
+    private schedule() {
+        if (this.frame || !this.pending.size) return;
+        this.frame = window.requestAnimationFrame(() => {
+            this.frame = 0;
+            const source = this.view.state.doc.toString();
+            for (const widget of this.pending) {
+                if (this.view.contentDOM.contains(widget)) restoreQuoteLevels(widget, source);
+            }
+            this.pending.clear();
+        });
+    }
+
+    destroy() {
+        this.observer.disconnect();
+        window.cancelAnimationFrame(this.frame);
+    }
+});
+
 export const listAnnotationExtension = [
     annotationState,
+    liveCalloutLevels,
     Prec.highest(keymap.of([{
         key: 'Enter',
         run(view) {
@@ -162,5 +205,70 @@ export function separateListAnnotationText(root: HTMLElement, source: string, fi
         const afterQuote = listItem.createEl('p');
         afterQuote.append(contents);
         quote.after(afterQuote);
+    }
+}
+/** Obsidian treats a shallower quote line as a lazy continuation of the
+ * preceding paragraph. Use explicit markers to restore its intended parent. */
+export function restoreQuoteLevels(root: HTMLElement, source: string): void {
+    if (!source.includes('>') || !root.querySelector('blockquote')) return;
+    const lines = source.split(/\r?\n/).map(line => {
+        const prefix = /^[ \t]*(?:>[ \t]*)+/.exec(line)?.[0] ?? '';
+        return { depth: prefix.split('>').length - 1, text: line.slice(prefix.length).trim() };
+    });
+    const normalize = (text: string) => text
+        .replace(/\[\[([^\]|]+\|)?([^\]]+)\]\]/g, '$2')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/[\s*_`~＝=]/g, '');
+    const plain = lines.map(line => normalize(line.text));
+    for (const paragraph of root.querySelectorAll<HTMLParagraphElement>('blockquote > p')) {
+        const quote = paragraph.parentElement!;
+        if (quote.children.length !== 1 || paragraph.querySelector('pre, code, .internal-embed, .math, img')) continue;
+        const container = quote.closest('.callout-content');
+        const ancestors: HTMLElement[] = [];
+        for (let node: HTMLElement | null = quote; node && node !== container; node = node.parentElement) {
+            if (node.matches('blockquote')) ancestors.unshift(node);
+        }
+        if (ancestors.some(node => node !== quote && node.lastElementChild !== quote && !node.lastElementChild?.contains(quote))) continue;
+        const depth = ancestors.length + (container ? 1 : 0);
+        if (depth < 2) continue;
+        const copy = paragraph.cloneNode(true) as HTMLElement;
+        copy.querySelectorAll('br').forEach(br => {
+            if (!br.nextSibling?.textContent?.startsWith('\n')) br.replaceWith('\n');
+            else br.remove();
+        });
+        const parts = (copy.textContent ?? '').trim().split('\n').map(normalize);
+        if (parts.length < 2 || parts.some(part => !part)) continue;
+        const starts = plain.flatMap((line, i) => line === parts[0] && lines[i].depth === depth &&
+            parts.every((part, j) => part === plain[i + j]) ? [i] : []);
+        if (starts.length !== 1) continue;
+        const levels = lines.slice(starts[0], starts[0] + parts.length).map(line => line.depth);
+        if (levels.some(level => level < 1 || level > depth) || levels.every(level => level === depth)) continue;
+        if (container && ancestors[0].parentElement !== container) continue;
+        // Move original DOM nodes, including links and inline formatting. Split
+        // backwards so the remaining paragraph still has its original line offsets.
+        const runs: { first: number; level: number; element: HTMLElement }[] = [];
+        levels.forEach((level, i) => {
+            if (i && level !== levels[i - 1]) runs.push({ first: i, level, element: paragraph.cloneNode(false) as HTMLElement });
+        });
+        for (const run of runs.slice().reverse()) {
+            const contents = splitParagraphAfterMarkedLines(paragraph, run.first);
+            if (contents) run.element.append(contents);
+        }
+        const stack = [...ancestors];
+        const base = container ? 1 : 0;
+        const host = container ?? ancestors[0];
+        const next = container ? ancestors[0].nextSibling : null;
+        for (const {level, element} of runs) {
+            if (!element.hasChildNodes()) continue;
+            stack.length = Math.min(stack.length, level - base);
+            while (stack.length < level - base) {
+                const nested = quote.cloneNode(false) as HTMLElement;
+                if (!stack.length) host.insertBefore(nested, next);
+                else stack[stack.length - 1].append(nested);
+                stack.push(nested);
+            }
+            if (level === base) host.insertBefore(element, next);
+            else stack[stack.length - 1].append(element);
+        }
     }
 }

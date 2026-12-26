@@ -56,6 +56,20 @@ const server = http.createServer((req, res) => {
         assert.equal(await page.evaluate(() => window.renderTableAnnotation()), '目标');
         await reset();
     });
+    await check('callout quote levels return to the outer paragraph and preserve links', async () => {
+      const source = '> [!总结]\n>一\n>>甲\n>>乙\n>二\n>>丙\n>三\n>四';
+      for (const br of ['<br>\n', '<br>', '\n']) {
+        const html = '<div class="callout-content"><p>一</p><blockquote><p>' +
+          ['甲','乙','二','丙','三','四'].join(br) + '</p></blockquote></div>';
+        const r = await page.evaluate(({source,html}) => window.listAnnotationTest(source,html), {source,html});
+        assert.deepEqual(r.levels, [[1,'一'],[2,'甲乙'],[1,'二'],[2,'丙'],[1,'三四']]);
+        assert.equal(r.document,source);
+      }
+      const html = '<div class="callout-content"><blockquote><p>甲<br>\n<a href="note">乙</a></p></blockquote></div>';
+      const r = await page.evaluate(({html}) => window.listAnnotationTest('> [!note]\n>>甲\n>[[note|乙]]',html), {html});
+      assert.deepEqual(r.levels, [[2,'甲'],[1,'乙']]);
+      assert.equal(r.link,'note');
+    });
     await check('explicit Markdown annotations leave existing text and the next item outside', async () => {
       const source = '# Section\n- Topic\n    >first note\n    >**second note**\n    Existing text\n - **Next item**\n';
       for (const lineBreak of ['<br>\n', '\n']) {
